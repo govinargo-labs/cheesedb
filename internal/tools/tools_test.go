@@ -226,3 +226,28 @@ func TestListSchemas(t *testing.T) {
 		t.Errorf("with a model: %v, want the 5 tools and search", seen)
 	}
 }
+
+// A summary of three tickets loses one: the recall reply tells the model
+// which sources are left and how to store the new summary, and the model's
+// rewrite (another remember call) is a summary again.
+func TestSummaryRewrite(t *testing.T) {
+	a := newAgent(t)
+	call(t, a, "add_lot", `{"source_type":"ticket","text":"cannot log in"}`)
+	call(t, a, "add_lot", `{"source_type":"ticket","text":"forged ticket"}`)
+	call(t, a, "add_lot", `{"source_type":"ticket","text":"reset link expired"}`)
+	steps := []struct{ tool, args, want string }{
+		{"remember", `{"text":"login trouble","legs":[[1,2,3]],"summary":true}`, "summary 4"},
+		{"get", `{"id":4}`, "summary 4 (alive): login trouble"},
+		{"recall", `{"id":2}`, "recalled 2; memories removed: 4\n" +
+			"Summary 4 lost a source. Read 1, 3 with get, write a new summary of them, and store it with remember, summary true, legs [[1,3]]."},
+		{"remember", `{"text":"login trouble: reset links","legs":[[1,3]],"summary":true}`, "summary 6"},
+	}
+	for _, s := range steps {
+		if got := call(t, a, s.tool, s.args); got != s.want {
+			t.Errorf("%s %s = %q, want %q", s.tool, s.args, got, s.want)
+		}
+	}
+	if _, err := Call(hostFor(a, nil), "remember", []byte(`{"text":"x","legs":[[1],[3]],"summary":true}`)); err == nil {
+		t.Error("a summary with two legs was accepted")
+	}
+}

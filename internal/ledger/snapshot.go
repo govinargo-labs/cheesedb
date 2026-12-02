@@ -103,6 +103,7 @@ func encodeSnapshot(p *logfile.Position, s *state) []byte {
 			b = append(b, byte(sc.kind))
 		}
 		if n.kind == record.TypeMemory {
+			b = append(b, byte(n.role))
 			legs := make([]Leg, len(n.legs))
 			for j, l := range n.legs {
 				legs[j] = l.parents
@@ -170,6 +171,7 @@ func decodeState(b []byte) (state, error) {
 	nChildren := make([]uint32, count)
 	scopes := make([]uint32, count)  // lots and memories: SCOPE record id
 	expires := make([]uint32, count) // lots and memories: effective expiry
+	roles := make([]Role, count)     // memories only
 	var s state                      // its scope table is built here, in id order as replay would
 	for i := range count {
 		id := ID(i + 1)
@@ -196,6 +198,10 @@ func decodeState(b []byte) (state, error) {
 		switch k {
 		case record.TypeLot:
 		case record.TypeMemory:
+			roles[i] = Role(d.byte())
+			if d.err == nil && !roles[i].valid() {
+				return state{}, fmt.Errorf("%w: memory %d has unknown role %d", errMalformed, id, roles[i])
+			}
 			from := len(parents)
 			var err error
 			parents, legEnds, err = appendLegs(d.fixed(d.count()), id, parents, legEnds)
@@ -268,7 +274,7 @@ func decodeState(b []byte) (state, error) {
 		n.kind = record.Type(flags[i] & snapKindMask)
 		n.dead = flags[i]&snapDead != 0
 		n.redacted = flags[i]&snapRedacted != 0
-		n.scope, n.expires = scopes[i], expires[i]
+		n.scope, n.expires, n.role = scopes[i], expires[i], roles[i]
 		s.expiring = s.expiring || n.expires != 0
 		if c := int(nChildren[i]); c > 0 {
 			n.children, childArena = childArena[:0:c], childArena[c:]

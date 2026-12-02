@@ -70,6 +70,8 @@ type (
 	Embedding = ledger.Embedding
 	IndexInfo = ledger.IndexInfo
 	ScopeKind = ledger.ScopeKind
+	Role      = ledger.Role
+	Rewrite   = ledger.Rewrite
 )
 
 const (
@@ -80,6 +82,10 @@ const (
 	Expired    = ledger.Expired
 	KindLot    = record.TypeLot
 	KindMemory = record.TypeMemory
+
+	// Roles of a memory (Item.Role).
+	RoleMemory  = ledger.RoleMemory  // knowledge learned through its legs
+	RoleSummary = ledger.RoleSummary // written by Summarize
 
 	// MaxDims caps the values per vector in an index.
 	MaxDims = ledger.MaxDims
@@ -717,6 +723,49 @@ func (a *Agent) Remember(data []byte, legs ...Leg) (ID, error) {
 		return 0, err
 	}
 	return l.RememberIn(p, data, legs...)
+}
+
+// Summarize stores a summary of sources (lots or memories), in this
+// handle's scope. It is a memory with role RoleSummary and one leg holding
+// every source, so recalling any one of them removes it: it holds that
+// source's text. Rewritable then names the sources left, so a new summary
+// can be written from them. cheesedb never writes one itself.
+func (a *Agent) Summarize(data []byte, sources ...ID) (ID, error) {
+	l, err := a.ledger()
+	if err != nil {
+		return 0, err
+	}
+	for _, p := range sources {
+		if err := a.check(l, p, false); err != nil {
+			return 0, err
+		}
+	}
+	p, err := a.place()
+	if err != nil {
+		return 0, err
+	}
+	p.Role = RoleSummary
+	return l.RememberIn(p, data, Leg(sources))
+}
+
+// Rewritable takes the id given to Recall and what Recall returned, and
+// lists the summaries among them that still have live sources this handle
+// can see: each died because one source went away, and a new summary can
+// be written from the rest (with Summarize). Ask right after the recall:
+// nothing links a new summary to the old one, so later calls cannot tell
+// which were already rewritten.
+func (a *Agent) Rewritable(recalled ID, removed []ID) ([]Rewrite, error) {
+	l, err := a.ledger()
+	if err != nil {
+		return nil, err
+	}
+	var out []Rewrite
+	for _, r := range l.Rewritable(recalled, a.visible(l, removed)) {
+		if r.Sources = a.visible(l, r.Sources); len(r.Sources) > 0 {
+			out = append(out, r)
+		}
+	}
+	return out, nil
 }
 
 // Expire makes expiries permanent: every lot and memory whose own expiry

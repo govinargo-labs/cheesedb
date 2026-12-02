@@ -105,6 +105,10 @@ Sources and memories
   cheesedb remember <agent> "<text>" <legs>  add a memory; each leg is ids joined
                                               by commas: "1 2" = from 1 OR 2,
                                               "4,5" = needs 4 AND 5
+  cheesedb remember --summary <agent> "<text>" <ids>
+                                              add a summary of ids joined by commas,
+                                              e.g. 3,4,5; if one is recalled, recall
+                                              lists the rest to write a new summary from
 
 Looking
   cheesedb show <agent>                       every lot and memory: alive? erased? text
@@ -358,7 +362,7 @@ func run(args []string) error {
 		if len(args) < 3 {
 			return errors.New("recall needs <agent> <id> fair|strict untrusted|erase")
 		}
-		return recall(a, args[0], args[1], args[2])
+		return recall(a, name, args[0], args[1], args[2])
 	case "expire":
 		n, err := a.Expire()
 		if err == nil {
@@ -513,6 +517,9 @@ func printItem(it cheesedb.Item) {
 	kind := "lot   "
 	if it.Kind == cheesedb.KindMemory {
 		kind = "memory"
+		if it.Role == cheesedb.RoleSummary {
+			kind = "summary"
+		}
 	}
 	state := "alive"
 	if !it.Alive {
@@ -564,7 +571,7 @@ func active(a *cheesedb.Agent) error {
 	return nil
 }
 
-func recall(a *cheesedb.Agent, idArg, modeArg, reasonArg string) error {
+func recall(a *cheesedb.Agent, name, idArg, modeArg, reasonArg string) error {
 	id, err := strconv.ParseUint(idArg, 10, 64)
 	if err != nil {
 		return err
@@ -579,6 +586,24 @@ func recall(a *cheesedb.Agent, idArg, modeArg, reasonArg string) error {
 		return err
 	}
 	fmt.Printf("recalled %d; memories removed: %v\n", id, removed)
+	rw, err := a.Rewritable(cheesedb.ID(id), removed)
+	if err != nil {
+		return err
+	}
+	// cheesedb does not write the new summary (it calls no model for
+	// this); it says what is left and how to store one.
+	where := ""
+	if scopeFlag != "" {
+		where = " --scope " + scopeFlag
+	}
+	for _, r := range rw {
+		ids := make([]string, len(r.Sources))
+		for i, s := range r.Sources {
+			ids[i] = fmt.Sprint(s)
+		}
+		fmt.Printf("summary %d lost a source; %d left: %v. To replace it, write a new summary of them:\n"+
+			"  cheesedb%s remember --summary %s \"<new summary>\" %s\n", r.Summary, len(r.Sources), r.Sources, where, name, strings.Join(ids, ","))
+	}
 	if reason == cheesedb.Untrusted {
 		fmt.Println("(untrusted: their text is still on disk until `compact`; try `find`)")
 	}

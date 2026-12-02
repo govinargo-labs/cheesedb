@@ -89,15 +89,23 @@ func (s *Server) addLot(w http.ResponseWriter, r *http.Request, a *cheesedb.Agen
 func (s *Server) remember(w http.ResponseWriter, r *http.Request, a *cheesedb.Agent) {
 	var in struct {
 		content
-		Legs []cheesedb.Leg `json:"legs"`
+		Legs    []cheesedb.Leg `json:"legs"`
+		Summary bool           `json:"summary"` // the text summarizes the ids in its one leg
 	}
 	if !s.readJSON(w, r, &in) {
 		return
 	}
 	data, err := in.bytes()
+	if err == nil && in.Summary && len(in.Legs) != 1 {
+		err = badRequest("a summary takes its sources as one leg, e.g. [[3,4,5]]")
+	}
 	if err == nil {
 		var id cheesedb.ID
-		id, err = a.Remember(data, in.Legs...)
+		if in.Summary {
+			id, err = a.Summarize(data, in.Legs[0]...)
+		} else {
+			id, err = a.Remember(data, in.Legs...)
+		}
 		if err == nil {
 			writeJSON(w, http.StatusOK, map[string]any{"id": id})
 			return
@@ -152,6 +160,12 @@ func (s *Server) get(w http.ResponseWriter, r *http.Request, a *cheesedb.Agent) 
 	}
 	out := map[string]any{"id": it.ID, "kind": kindName(it.Kind), "alive": it.Alive, "redacted": it.Redacted,
 		"scope": it.Scope, "written": it.Written}
+	if it.Kind == cheesedb.KindMemory {
+		out["role"] = "memory"
+		if it.Role == cheesedb.RoleSummary {
+			out["role"] = "summary"
+		}
+	}
 	if it.Expires != 0 {
 		out["expires"] = it.Expires
 	}
@@ -255,7 +269,19 @@ func (s *Server) recall(w http.ResponseWriter, r *http.Request, a *cheesedb.Agen
 		s.writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"removed": nonNil(removed)})
+	// Summaries that lost a source, with the sources left: the caller
+	// may write new ones (POST /v1/memories with summary true). cheesedb
+	// writes none itself.
+	type rewrite struct {
+		Summary cheesedb.ID   `json:"summary"`
+		Sources []cheesedb.ID `json:"sources"`
+	}
+	rw, _ := a.Rewritable(in.ID, removed) // the recall is done; an error here only loses the advice
+	out := make([]rewrite, len(rw))
+	for i, x := range rw {
+		out[i] = rewrite{x.Summary, x.Sources}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"removed": nonNil(removed), "rewrite": out})
 }
 
 func (s *Server) wouldRecall(w http.ResponseWriter, r *http.Request, a *cheesedb.Agent) {

@@ -109,7 +109,7 @@ func sameLedger(t *testing.T, a, b *Ledger) {
 }
 
 // workload runs n random operations on l: lots, memories with one or two
-// legs, Fair and Strict recalls, and, if erase is set, Erase recalls and
+// legs, summaries, Fair and Strict recalls, and, if erase is set, Erase recalls and
 // Compacts. Writes go to random scopes (plain, tenant, shared, new or not)
 // with random expiries. Refusals (a dead parent, a forbidden link, ...)
 // are fine.
@@ -127,8 +127,12 @@ func workload(l *Ledger, rng *rand.Rand, n int, erase bool) {
 		switch r := rng.IntN(20); {
 		case r < 6 || count == 0:
 			must(l.AddLotIn(where(), "tool", []byte("lot text")))
-		case r < 15:
+		case r < 13:
 			l.RememberIn(where(), []byte("memory text"), Leg{pick()}, Leg{pick(), pick()})
+		case r < 15:
+			p := where()
+			p.Role = RoleSummary
+			l.RememberIn(p, []byte("summary text"), Leg{pick(), pick(), pick()})
 		case r < 18:
 			l.Recall(pick(), Mode(1+rng.IntN(2)), Untrusted)
 		case erase && r == 18:
@@ -195,7 +199,7 @@ func writeRaw(t *testing.T, dir string, n int) {
 	for _, op := range benchgen.Dataset(n) {
 		e := logfile.Entry{Type: record.TypeLot, Structure: encodeLot(place{}, benchgen.SourceType), Data: []byte("x")}
 		if !op.Lot {
-			e = logfile.Entry{Type: record.TypeMemory, Structure: encodeMemory(place{}, toLegs(op.Legs)), Data: []byte("y")}
+			e = logfile.Entry{Type: record.TypeMemory, Structure: encodeMemory(place{}, RoleMemory, toLegs(op.Legs)), Data: []byte("y")}
 		}
 		batch = append(batch, e)
 	}

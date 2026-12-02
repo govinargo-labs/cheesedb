@@ -38,6 +38,7 @@ type node struct {
 	kind      record.Type
 	dead      bool
 	redacted  bool       // content erased from disk; fits in dead's padding
+	role      Role       // memories only; fits in the padding too
 	scope     uint32     // lots and memories: the id of their SCOPE record (0 = root); fits in the padding too
 	legs      []leg      // memories only
 	aliveLegs uint32     // legs with no dead parent; 0 means the memory is dead
@@ -411,14 +412,14 @@ func (s *state) addLot(id ID, pl place) error {
 // checkLinks accepted, so every leg starts alive. It also gives each
 // parent a link back to the new memory, so a recall can walk down from
 // parent to child.
-func (s *state) addMemory(id ID, pl place, legs []Leg) error {
+func (s *state) addMemory(id ID, pl place, r Role, legs []Leg) error {
 	if err := s.checkNext(id); err != nil {
 		return err
 	}
 	if !s.isScope(pl.scope) {
 		return fmt.Errorf("%w: memory %d is in %d, which is not a scope", errMalformed, id, pl.scope)
 	}
-	n := node{kind: record.TypeMemory, scope: uint32(pl.scope), legs: make([]leg, len(legs)), aliveLegs: uint32(len(legs)),
+	n := node{kind: record.TypeMemory, role: r, scope: uint32(pl.scope), legs: make([]leg, len(legs)), aliveLegs: uint32(len(legs)),
 		expires: s.expiry(pl.expires, legs)}
 	s.expiring = s.expiring || n.expires != 0
 	for i, ps := range legs {
@@ -662,7 +663,7 @@ func (s *state) apply(r *record.Record) error {
 		return nil
 
 	case record.TypeMemory:
-		pl, legs, err := decodeMemory(r.Structure, id)
+		pl, role, legs, err := decodeMemory(r.Structure, id)
 		if err != nil {
 			return err
 		}
@@ -677,7 +678,7 @@ func (s *state) apply(r *record.Record) error {
 				return fmt.Errorf("%w: memory %d: %v", errMalformed, id, err)
 			}
 		}
-		if err := s.addMemory(id, pl, legs); err != nil {
+		if err := s.addMemory(id, pl, role, legs); err != nil {
 			return err
 		}
 		s.node(id).redacted = r.Redacted()

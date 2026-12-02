@@ -90,10 +90,13 @@ func List(h Host) []Tool {
 			Description: "Store something you learned, with the ids of the lots or memories it came from. " +
 				"legs lists the independent ways you learned it; each leg needs all of its ids. " +
 				`[[3]] means "from 3"; [[1],[2]] means "from 1, or separately from 2"; [[4,6]] means "needs both 4 and 6". ` +
-				"If a source is recalled, everything learned only from it is removed.",
+				"If a source is recalled, everything learned only from it is removed. " +
+				"For a summary of several sources, pass summary true and all their ids in one leg, e.g. [[3,4,5]]: " +
+				"it is removed when any of them is recalled, and the recall tells you which are left to write a new one from.",
 			InputSchema: json.RawMessage(`{"type":"object","properties":{` +
 				`"text":{"type":"string","description":"what you learned"},` +
 				`"legs":{"type":"array","minItems":1,"items":{"type":"array","minItems":1,"items":{"type":"integer","minimum":1}}},` +
+				`"summary":{"type":"boolean","description":"true if text summarizes the ids in legs"},` +
 				`"ttl":{"type":"string","description":"optional: how long to keep it, e.g. 30d or 12h; after that it is forgotten. Leave out to keep it"}},` +
 				`"required":["text","legs"],"additionalProperties":false}`),
 		},
@@ -151,7 +154,8 @@ func List(h Host) []Tool {
 func Instructions(h Host) string {
 	s := "This is your long-term memory. Before you remember anything, add each new source you read as a lot. " +
 		"Always give remember the ids it was learned from; a conclusion links to the memories it is based on, never to a new lot. " +
-		"If a source turns out to be wrong, recall it."
+		"If a source turns out to be wrong, recall it. " +
+		"When a recall says a summary lost a source, write a new summary from the sources it names and store it with remember, summary true."
 	if h.Embed != nil {
 		s += " To find what you already know about something, use search." +
 			" When the user asks you to forget something described in words, search for it, show the user what you found," +
@@ -219,9 +223,10 @@ func addLot(a *cheesedb.Agent, args []byte) (string, error) {
 
 func remember(h Host, args []byte) (string, error) {
 	var in struct {
-		Text string         `json:"text"`
-		Legs []cheesedb.Leg `json:"legs"`
-		TTL  string         `json:"ttl"`
+		Text    string         `json:"text"`
+		Legs    []cheesedb.Leg `json:"legs"`
+		Summary bool           `json:"summary"`
+		TTL     string         `json:"ttl"`
 	}
 	if err := decode(args, &in); err != nil {
 		return "", err
@@ -250,11 +255,22 @@ func remember(h Host, args []byte) (string, error) {
 	}
 	defer wdone()
 	// The engine itself rejects empty legs, repeated ids and dead parents.
-	id, err := w.Remember([]byte(in.Text), in.Legs...)
+	var id cheesedb.ID
+	out := "memory"
+	if in.Summary {
+		// A summary needs every source it summarizes: one leg.
+		if len(in.Legs) != 1 {
+			return "", errors.New("a summary takes its sources as one leg, e.g. legs [[3,4,5]]")
+		}
+		id, err = w.Summarize([]byte(in.Text), in.Legs[0]...)
+		out = "summary"
+	} else {
+		id, err = w.Remember([]byte(in.Text), in.Legs...)
+	}
 	if err != nil {
 		return "", err
 	}
-	out := fmt.Sprintf("memory %d", id)
+	out = fmt.Sprintf("%s %d", out, id)
 	if h.Embed == nil {
 		return out, nil
 	}
@@ -615,8 +631,25 @@ func recall(h Host, args []byte) (string, error) {
 		if len(removed) == 0 {
 			return fmt.Sprintf("recalled %d; no memories removed", in.ID), nil
 		}
-		return fmt.Sprintf("recalled %d; memories removed: %s", in.ID, joinIDs(removed)), nil
+		out := fmt.Sprintf("recalled %d; memories removed: %s", in.ID, joinIDs(removed))
+		rw, err := a.Rewritable(in.ID, removed)
+		if err != nil {
+			return out, nil // the recall is done; only the advice is missing
+		}
+		return out + rewriteAdvice(rw), nil
 	})
+}
+
+// rewriteAdvice tells the model, for each summary that lost a source,
+// how to write a new one. cheesedb never writes it: the model does.
+func rewriteAdvice(rw []cheesedb.Rewrite) string {
+	var b strings.Builder
+	for _, r := range rw {
+		ids := joinIDs(r.Sources)
+		fmt.Fprintf(&b, "\nSummary %d lost a source. Read %s with get, write a new summary of them, "+
+			"and store it with remember, summary true, legs [[%s]].", r.Summary, ids, strings.ReplaceAll(ids, " ", ""))
+	}
+	return b.String()
 }
 
 // withAgent opens h's agent, runs f on it and closes it again.
@@ -742,6 +775,8 @@ func get(a *cheesedb.Agent, args []byte) (string, error) {
 	kind, state := "memory", "alive"
 	if it.Kind == cheesedb.KindLot {
 		kind = "lot"
+	} else if it.Role == cheesedb.RoleSummary {
+		kind = "summary"
 	}
 	if !it.Alive {
 		state = "recalled"

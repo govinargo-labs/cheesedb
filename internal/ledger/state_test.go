@@ -37,7 +37,7 @@ func (m *sim) mem(legs ...Leg) ID {
 		m.t.Fatal(err)
 	}
 	id := m.next()
-	if err := m.s.addMemory(id, place{}, legs); err != nil {
+	if err := m.s.addMemory(id, place{}, RoleMemory, legs); err != nil {
 		m.t.Fatal(err)
 	}
 	return id

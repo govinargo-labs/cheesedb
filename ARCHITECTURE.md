@@ -527,7 +527,7 @@ position     records covered; chain hash of the last one; per covered segment:
              and the gaps between its record offsets (the offset table)
 nodes        per node: kind and flags (dead, content erased) in one byte;
              for a lot or memory, its scope (SCOPE record id) and effective
-             expiry; for a memory, then its legs encoded as in a MEMORY
+             expiry; for a memory, then its role (1 byte) and its legs encoded as in a MEMORY
              record; for a scope, its parent and kind
 erase        the erase targets (ids recalled with Erase)
 crc          CRC-32C over everything before it
@@ -597,8 +597,8 @@ offset  size  field
 
 ```
 LOT     scope, expires, then the source type text (1-255 bytes, UTF-8)
-MEMORY  scope, expires, then legCount, then per leg: parentCount, parent ids (sorted ascending)
-RECALL  target id, mode (1 = Fair, 2 = Strict), reason (1 = untrusted, 2 = erase)
+MEMORY  scope, expires, role (1 byte: 0 memory, 1 summary), then legCount, then per leg: parentCount, parent ids (sorted ascending)
+RECALL  target id, mode (1 = Fair, 2 = Strict), reason (1 = untrusted, 2 = erase, 3 = expired)
 SCOPE   parent (id of a SCOPE record, 0 = root), kind (1 byte: 1 plain, 2 tenant, 3 shared)
         content: the scope's name, e.g. "acme" (so an erase can remove it)
 
@@ -917,4 +917,12 @@ A scope is a filter the caller chooses, not a permission: whoever holds the agen
 - **Search in places.** `Search` can be given scope paths ("places"); it then returns only lots and memories in those scopes or below them. There are no operators or conditions: a place is a path, and that is the whole filter. The ledger builds a yes/no list by record id once per search (`state.inPlaces`); the index skips refused rows before scoring them, in both rounds, so the result is the exact top k among the allowed ones and a small scope searches faster than everything (100k vectors: 17 ms for all, 2.4 ms for a 10% scope, 0.6 ms for a 1% scope). The index itself stores no scopes.
 - **Expiry.** A handle from `Agent.TTL(d)` writes items that expire `d` after they are written (stored as unix seconds). Once that time has passed, reads hide the item at once: `Get` shows it as expired, not alive and without text; `Active` and `Search` leave it out; `Remember` refuses it as a parent. The clock is read only by these live calls, never by replay. `Expire()` then makes it permanent: it recalls (Fair, reason `Expired`, recall reason 3) every item whose **own** expiry has passed, read back from its record rather than taken from the state, so a forged snapshot cannot make it recall live data; memories that expire only through their parents die by that recall's cascade. Content stays until `Compact`. `Expire` refuses (`ErrClock`) while the clock reads earlier than the newest record's `written` time. The `cheesedb` command runs it before every command, `cheesedb serve` at most once a minute per agent; the library never runs it on its own.
 - The snapshot stores each node's scope and effective expiry and each scope's parent and kind, but **no scope names**: they are content, and are read back from their SCOPE records when the snapshot is loaded.
+
+## 11. Summaries
+
+A summary is a memory with role 1 (`RoleSummary`), written by `Agent.Summarize(text, sources...)`: one leg holding every source, so recalling any one source removes it. That is on purpose: the summary holds text from that source.
+
+- **Role byte.** One byte in the MEMORY structure, kept forever and covered by the chain hash: 0 = memory, 1 = summary. Other values are free for later roles without a layout change; a value this version does not know is refused as malformed. It says what a memory *is*; whether it is alive comes from recalls and the clock, as before. In memory it is `node.role`, in padding the node already had (still 64 bytes); the snapshot stores it per memory.
+- **Rewriting.** After a recall, `Agent.Rewritable(recalled, removed)` lists the summaries among the removed that still have live sources the handle can see (the recalled id itself is left out). The old summary stays dead; recall is permanent. **cheesedb never writes the new summary and never calls a model for it.** It only reports: the MCP `recall` reply tells the model which sources are left and to store a new summary with `remember`, `summary: true`; `POST /v1/recall` answers a `rewrite` list (`{"summary", "sources"}`); `cheesedb recall` prints the `cheesedb remember --summary` line to run.
+- **No link from new to old.** The new summary is an ordinary write with its own legs; nothing records that it replaces the old one. So the list is only known at recall time: a later call cannot tell which summaries were already rewritten.
 

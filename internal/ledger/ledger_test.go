@@ -291,7 +291,7 @@ func TestReplayMatchesLive(t *testing.T) {
 // on Open rather than loaded.
 func TestCorruptHistoryRefused(t *testing.T) {
 	for name, memoryStructure := range map[string][]byte{
-		"memory with a recalled parent": encodeMemory(place{}, []Leg{{1}}),
+		"memory with a recalled parent": encodeMemory(place{}, RoleMemory, []Leg{{1}}),
 		"memory with no legs":           uv(0),
 	} {
 		dir := t.TempDir()

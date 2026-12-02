@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"strings"
 	"testing"
@@ -27,8 +28,8 @@ func TestStructureRoundTrip(t *testing.T) {
 	}
 
 	legs := []Leg{{1}, {2, 300}, {5, 7, 1_000_000}}
-	if p, got, err := decodeMemory(encodeMemory(pl, legs), 2_000_000); err != nil || !reflect.DeepEqual(got, legs) || p != pl {
-		t.Errorf("memory: got %+v %v, %v", p, got, err)
+	if p, r, got, err := decodeMemory(encodeMemory(pl, RoleSummary, legs), 2_000_000); err != nil || !reflect.DeepEqual(got, legs) || p != pl || r != RoleSummary {
+		t.Errorf("memory: got %+v %d %v, %v", p, r, got, err)
 	}
 
 	if parent, k, err := decodeScope(encodeScope(3, Tenant), 4); err != nil || parent != 3 || k != Tenant {
@@ -88,7 +89,7 @@ func TestManyLegsAreQuick(t *testing.T) {
 	if err != nil {
 		t.Fatalf("canonicalLegs: %v", err)
 	}
-	_, got, err := decodeMemory(encodeMemory(place{}, canon), first+n)
+	_, _, got, err := decodeMemory(encodeMemory(place{}, RoleMemory, canon), first+n)
 	if err != nil {
 		t.Fatalf("decodeMemory: %v", err)
 	}
@@ -126,14 +127,19 @@ func TestDecodeRejectsMalformed(t *testing.T) {
 		"truncated uvarint":     {0x80},
 		"legs count claims two": uv(2, 1, 4),
 	}
-	memory["scope = own id"] = append(uv(self, 0), uv(1, 1, 4)...)
-	memory["expiry past 2106"] = append(uv(0, 1<<32), uv(1, 1, 4)...)
-	memory["no place"] = nil
+	whole := map[string][]byte{ // these set the place and role themselves
+		"scope = own id":   append(uv(self, 0, 0), uv(1, 1, 4)...),
+		"expiry past 2106": append(uv(0, 1<<32, 0), uv(1, 1, 4)...),
+		"unknown role":     append(uv(0, 0, 2), uv(1, 1, 4)...),
+		"no role":          uv(0, 0),
+		"no place":         nil,
+	}
 	for name, b := range memory {
-		if name != "scope = own id" && name != "expiry past 2106" && name != "no place" {
-			b = append(uv(0, 0), b...) // a valid place first, so only the legs are wrong
-		}
-		if _, _, err := decodeMemory(b, self); !errors.Is(err, errMalformed) {
+		memory[name] = append(uv(0, 0, 0), b...) // a valid place and role first, so only the legs are wrong
+	}
+	maps.Copy(memory, whole)
+	for name, b := range memory {
+		if _, _, _, err := decodeMemory(b, self); !errors.Is(err, errMalformed) {
 			t.Errorf("memory %s: got %v, want errMalformed", name, err)
 		}
 	}

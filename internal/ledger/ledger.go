@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"math"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 
@@ -48,6 +49,19 @@ const (
 
 func (r Reason) valid() bool { return r >= Untrusted && r <= Expired }
 
+// Role says what a memory is. It is one byte in the MEMORY record's
+// structure, kept forever, so more roles can be added later without a
+// layout change. Whether a memory is alive is not part of it: that comes
+// from the recalls and the clock.
+type Role uint8
+
+const (
+	RoleMemory  Role = 0 // knowledge learned through its legs
+	RoleSummary Role = 1 // a summary of its parents: when one is recalled, it dies and can be rewritten from the rest (Rewritable)
+)
+
+func (r Role) valid() bool { return r <= RoleSummary }
+
 // now is the clock reads and Expire use; tests replace it. Replay never
 // reads it.
 var now = time.Now
@@ -75,6 +89,7 @@ type Item struct {
 	Expires  int64  // effective expiry in unix seconds (see Place), 0 = never
 	Expired  bool   // Expires has passed: the item reads as not alive and without its text
 	Written  int64  // when it was written, unix milliseconds
+	Role     Role   // memories only: what it is (RoleMemory, RoleSummary)
 }
 
 // Place says where a new lot or memory goes and how long it lasts.
@@ -86,6 +101,8 @@ type Place struct {
 	// also expires once every leg has a parent that expired (its
 	// effective expiry, Item.Expires).
 	Expires uint32
+	// Role is what a memory is; RoleMemory (0) for lots.
+	Role Role
 }
 
 // Ledger is one agent's open ledger.
@@ -238,6 +255,9 @@ func (l *Ledger) AddLotIn(p Place, sourceType string, data []byte) (ID, error) {
 	if err := checkSourceType(sourceType); err != nil {
 		return 0, err
 	}
+	if p.Role != RoleMemory {
+		return 0, fmt.Errorf("%w: a lot has no role", ErrBadArgument)
+	}
 	names, err := splitScope(p.Scope)
 	if err != nil {
 		return 0, err
@@ -265,6 +285,9 @@ func (l *Ledger) Remember(data []byte, legs ...Leg) (ID, error) {
 // parent must also be in a scope this one may depend on (ErrScopeLink):
 // the same tenant, a shared scope, or, outside tenants, a plain scope.
 func (l *Ledger) RememberIn(p Place, data []byte, legs ...Leg) (ID, error) {
+	if !p.Role.valid() {
+		return 0, fmt.Errorf("%w: role %d", ErrBadArgument, p.Role)
+	}
 	legs, err := canonicalLegs(legs)
 	if err != nil {
 		return 0, err
@@ -286,8 +309,8 @@ func (l *Ledger) RememberIn(p Place, data []byte, legs ...Leg) (ID, error) {
 		return 0, err
 	}
 	pl := place{scope: w.scope, expires: p.Expires}
-	return l.appendWithScopes(w, logfile.Entry{Type: record.TypeMemory, Structure: encodeMemory(pl, legs), Data: data},
-		func(id ID) error { return l.st.addMemory(id, pl, legs) })
+	return l.appendWithScopes(w, logfile.Entry{Type: record.TypeMemory, Structure: encodeMemory(pl, p.Role, legs), Data: data},
+		func(id ID) error { return l.st.addMemory(id, pl, p.Role, legs) })
 }
 
 // CreateScope creates the scope at path as a scope of kind k (and any
@@ -475,7 +498,7 @@ func (l *Ledger) Expire() (int, error) {
 		if n.kind == record.TypeLot {
 			own, _, err = decodeLot(r.Structure, ID(i+1))
 		} else {
-			own, _, err = decodeMemory(r.Structure, ID(i+1))
+			own, _, _, err = decodeMemory(r.Structure, ID(i+1))
 		}
 		if err != nil {
 			return 0, err
@@ -521,6 +544,48 @@ func (l *Ledger) WouldRecall(target ID, m Mode) ([]ID, error) {
 		return nil, fmt.Errorf("%w: %d", ErrUnknownID, target)
 	}
 	return l.st.wouldRemove(target, m), nil
+}
+
+// Rewrite is a summary that died while some of its parents still live.
+// The engine does not rewrite it (it never calls a model): the caller may
+// write a new summary from Sources and store it with RoleSummary.
+type Rewrite struct {
+	Summary ID
+	Sources []ID // its parents that are still alive, in id order
+}
+
+// Rewritable takes what Recall(target, ...) returned and lists the
+// summaries among them that still have a live parent. target itself is
+// left out: it was recalled on purpose, not because a source went away.
+// The old summary stays dead (recall is permanent); nothing links the new
+// one to it, so this is the moment to rewrite.
+func (l *Ledger) Rewritable(target ID, removed []ID) []Rewrite {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	nowS := nowSec()
+	var out []Rewrite
+	for _, id := range removed {
+		if id == target || !l.st.isLotOrMemory(id) {
+			continue
+		}
+		n := l.st.node(id)
+		if n.role != RoleSummary {
+			continue
+		}
+		var live []ID
+		for _, lg := range n.legs {
+			for _, p := range lg.parents {
+				if pn := l.st.node(p); !pn.dead && !pn.expiredAt(nowS) {
+					live = append(live, p)
+				}
+			}
+		}
+		slices.Sort(live)
+		if live = slices.Compact(live); len(live) > 0 {
+			out = append(out, Rewrite{Summary: id, Sources: live})
+		}
+	}
+	return out
 }
 
 // Compact erases the content of every dead lot or memory that still has it,
@@ -604,7 +669,7 @@ func (l *Ledger) Get(id ID) (Item, error) {
 	if ok {
 		n := l.st.node(id)
 		it = Item{ID: id, Kind: n.kind, Alive: !n.dead, Redacted: n.redacted,
-			Scope: l.st.path(ID(n.scope)), Expires: int64(n.expires)}
+			Scope: l.st.path(ID(n.scope)), Expires: int64(n.expires), Role: n.role}
 		if !n.dead && n.expiredAt(nowSec()) {
 			it.Alive, it.Expired = false, true
 		}

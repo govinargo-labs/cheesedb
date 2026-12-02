@@ -171,7 +171,7 @@ func TestScopeLinks(t *testing.T) {
 
 	// A forged write, straight through the log, of a refused link.
 	child := must(scopeOf(l, "acme"))
-	forged := logfile.Entry{Type: record.TypeMemory, Structure: encodeMemory(place{scope: child}, []Leg{{lots["globex"]}}), Data: []byte("m")}
+	forged := logfile.Entry{Type: record.TypeMemory, Structure: encodeMemory(place{scope: child}, RoleMemory, []Leg{{lots["globex"]}}), Data: []byte("m")}
 	if _, err := l.log.AppendBatch([]logfile.Entry{forged}); err != nil {
 		t.Fatal(err)
 	}

@@ -59,6 +59,7 @@ var goldenItems = []goldenItem{
 	{12, "notes from the meeting", true, false},        // lot E
 	{13, "the meeting is on Friday", true, false},      // M6: [E] or [A]
 	{14, "the user likes tea on Fridays", true, false}, // M7: [M5, M6]
+	{16, "Pune, tea, a Friday meeting", true, false},   // S1: summary of [A, E]
 }
 
 // writeGolden runs the fixed script that made the golden store.
@@ -89,6 +90,7 @@ func writeGolden(t *testing.T, dir string) [32]byte {
 	must(ag.Remember([]byte("the user likes tea on Fridays"), cheesedb.Leg{m5, m6}))
 	must(ag.Recall(d, cheesedb.Fair, cheesedb.Erase)) // 15
 	must(ag.Compact())
+	must(ag.Summarize([]byte("Pune, tea, a Friday meeting"), a, e)) // 16
 	return must(ag.Verify())
 }
 
@@ -191,13 +193,16 @@ func TestGoldenStore(t *testing.T) {
 	if got := hex.EncodeToString(head[:]); got != wantHead {
 		t.Fatalf("head = %s, want %s", got, wantHead)
 	}
-	if got, want := must(ag.Active()), []cheesedb.ID{4, 11, 13, 14}; !slices.Equal(got, want) {
+	if got, want := must(ag.Active()), []cheesedb.ID{4, 11, 13, 14, 16}; !slices.Equal(got, want) {
 		t.Fatalf("Active = %v, want %v", got, want)
 	}
 	for _, w := range goldenItems {
 		it := must(ag.Get(w.id))
 		if string(it.Data) != w.data || it.Alive != w.alive || it.Redacted != w.redacted {
 			t.Errorf("Get(%d) = {data %q alive %v redacted %v}, want %+v", w.id, it.Data, it.Alive, it.Redacted, w)
+		}
+		if want := w.id == 16; (it.Role == cheesedb.RoleSummary) != want {
+			t.Errorf("Get(%d).Role = %d", w.id, it.Role)
 		}
 	}
 }

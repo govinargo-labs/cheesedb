@@ -15,7 +15,8 @@ import (
 // family tree. All integers are uvarints (small numbers take 1 byte).
 //
 //	LOT     place, then the source type text (1-255 bytes, UTF-8)
-//	MEMORY  place, then legCount, then per leg: parentCount, parent ids (sorted)
+//	MEMORY  place, then role (1 byte), then legCount, then per leg:
+//	        parentCount, parent ids (sorted)
 //	        place = scope (id of a SCOPE record, 0 = root), then
 //	        expires (unix seconds, 0 = never)
 //	SCOPE   parent (id of a SCOPE record, 0 = root), kind (1 byte);
@@ -136,10 +137,10 @@ func (s legSet) add(leg Leg, i int) (int, bool) {
 	return 0, false
 }
 
-// encodeMemory writes a memory's place and the legs canonicalLegs has
-// already checked.
-func encodeMemory(p place, legs []Leg) []byte {
-	return encodeLegs(appendPlace(nil, p), legs)
+// encodeMemory writes a memory's place, its role and the legs
+// canonicalLegs has already checked.
+func encodeMemory(p place, r Role, legs []Leg) []byte {
+	return encodeLegs(append(appendPlace(nil, p), byte(r)), legs)
 }
 
 // encodeLegs appends legs alone; a snapshot stores them the same way.
@@ -154,15 +155,19 @@ func encodeLegs(b []byte, legs []Leg) []byte {
 	return b
 }
 
-// decodeMemory reads the place and legs of memory self. Besides the
-// shape, it checks what the bytes alone can prove: every parent is a real
-// id below self. Whether those parents exist and are alive is the state's
-// job.
-func decodeMemory(b []byte, self ID) (place, []Leg, error) {
+// decodeMemory reads the place, role and legs of memory self. Besides the
+// shape, it checks what the bytes alone can prove: the role is known and
+// every parent is a real id below self. Whether those parents exist and
+// are alive is the state's job.
+func decodeMemory(b []byte, self ID) (place, Role, []Leg, error) {
 	d := decoder{b: b}
 	p := d.place(self)
+	r := Role(d.byte())
+	if d.err == nil && !r.valid() {
+		d.err = fmt.Errorf("%w: memory %d has unknown role %d", errMalformed, self, r)
+	}
 	legs, err := d.legs(self)
-	return p, legs, err
+	return p, r, legs, err
 }
 
 // legs reads legs encoded by appendLegs, up to the end of d.

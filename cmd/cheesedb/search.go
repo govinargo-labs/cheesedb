@@ -55,6 +55,8 @@ func agentHost(name string) (tools.Host, error) {
 
 // rememberCommand: cheesedb remember <agent> "<text>" <legs>...
 func rememberCommand(args []string) error {
+	summary := slices.Contains(args, "--summary")
+	args = slices.DeleteFunc(args, func(s string) bool { return s == "--summary" })
 	if len(args) < 3 {
 		return errors.New(`remember needs <agent> "<text>" and at least one <leg>`)
 	}
@@ -62,11 +64,14 @@ func rememberCommand(args []string) error {
 	if err != nil {
 		return err
 	}
+	if summary && len(legs) != 1 {
+		return errors.New(`remember --summary takes its sources as one list joined by commas, e.g. 3,4,5`)
+	}
 	h, err := agentHost(args[0])
 	if err != nil {
 		return err
 	}
-	in, _ := json.Marshal(map[string]any{"text": args[1], "legs": legs})
+	in, _ := json.Marshal(map[string]any{"text": args[1], "legs": legs, "summary": summary})
 	out, err := tools.Call(h, "remember", in)
 	if err == nil {
 		fmt.Println(out)
