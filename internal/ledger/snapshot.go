@@ -190,7 +190,7 @@ func decodeState(b []byte) (state, error) {
 			if d.err != nil {
 				break
 			}
-			if !s.isScope(sc) || exp > math.MaxUint32 {
+			if !s.isScope(sc) || exp > math.MaxUint32 || sc != 0 && flags[sc-1]&snapDead != 0 && c&snapDead == 0 {
 				return state{}, fmt.Errorf("%w: node %d has a bad scope or expiry", errMalformed, id)
 			}
 			scopes[i], expires[i] = uint32(sc), uint32(exp)
@@ -237,7 +237,8 @@ func decodeState(b []byte) (state, error) {
 			if d.err != nil {
 				break
 			}
-			if c&snapDead != 0 || parent >= id || !sk.valid() {
+			// Dead = erased (EraseScope), and so is everything below it.
+			if parent >= id || !sk.valid() || parent != 0 && flags[parent-1]&snapDead != 0 && c&snapDead == 0 {
 				return state{}, fmt.Errorf("%w: scope %d is not valid", errMalformed, id)
 			}
 			if err := s.newScope(id, parent, sk, ""); err != nil {
@@ -252,8 +253,9 @@ func decodeState(b []byte) (state, error) {
 	for range d.count() {
 		t := ID(d.uvarint())
 		if d.err == nil && (t == 0 || t > ID(count) || flags[t-1]&snapDead == 0 ||
-			(record.Type(flags[t-1]&snapKindMask) != record.TypeLot && record.Type(flags[t-1]&snapKindMask) != record.TypeMemory)) {
-			return state{}, fmt.Errorf("%w: erase target %d is not a dead lot or memory", errMalformed, t)
+			(record.Type(flags[t-1]&snapKindMask) != record.TypeLot && record.Type(flags[t-1]&snapKindMask) != record.TypeMemory &&
+				record.Type(flags[t-1]&snapKindMask) != record.TypeScope)) {
+			return state{}, fmt.Errorf("%w: erase target %d is not a dead lot, memory or scope", errMalformed, t)
 		}
 		targets = append(targets, t)
 	}

@@ -43,6 +43,7 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /v1/verify", s.withAgent(s.verify))
 	m.HandleFunc("GET /v1/report", s.withAgent(s.report))
 	m.HandleFunc("POST /v1/scopes", s.withAgent(s.createScope))
+	m.HandleFunc("DELETE /v1/scopes/{path...}", s.withAgent(s.eraseScope))
 
 	m.HandleFunc("GET /v1/indexes", s.withAgent(s.indexes))
 	m.HandleFunc("PUT /v1/indexes/{name}", s.withAgent(s.createIndex))
@@ -214,6 +215,21 @@ func (s *Server) createScope(w http.ResponseWriter, r *http.Request, a *cheesedb
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"path": in.Path, "kind": in.Kind})
+}
+
+// eraseScope erases a scope and everything in it (Agent.EraseScope):
+// DELETE /v1/scopes/customers/acme. Only without Cheesedb-Scope
+// (need_root). It answers with the memories that died.
+func (s *Server) eraseScope(w http.ResponseWriter, r *http.Request, a *cheesedb.Agent) {
+	removed, err := a.EraseScope(r.PathValue("path"))
+	if err != nil {
+		s.writeErr(w, err)
+		return
+	}
+	if removed == nil {
+		removed = []cheesedb.ID{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"removed": removed})
 }
 
 func kindName(k cheesedb.Kind) string {

@@ -133,6 +133,8 @@ Scopes (parts of one agent, e.g. one per customer)
   cheesedb scope <agent> <path> plain|tenant|shared
                                               create a scope; a tenant's items can only be
                                               used inside it, a shared one's by anyone
+  cheesedb erase-scope <agent> <path>         erase a scope and everything in it, for good
+                                              (its text, vectors and names leave the disk)
   cheesedb --scope <path> [--cite <path>]... <command> <agent> ...
                                               any command, limited to that scope: writes go
                                               there, and it sees only that scope, the scopes
@@ -357,6 +359,16 @@ func run(args []string) error {
 			return err
 		}
 		fmt.Printf("scope %q is %s\n", args[0], args[1])
+		return nil
+	case "erase-scope":
+		if len(args) < 1 {
+			return errors.New("erase-scope needs <agent> <path>")
+		}
+		removed, err := a.EraseScope(args[0])
+		if err != nil {
+			return err
+		}
+		fmt.Printf("erased scope %q: everything in it is dead and its text is gone; memories removed: %v\n", args[0], removed)
 		return nil
 	case "recall":
 		if len(args) < 3 {

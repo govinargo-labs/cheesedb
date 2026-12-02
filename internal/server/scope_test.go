@@ -71,3 +71,29 @@ func TestTTLHeader(t *testing.T) {
 		t.Errorf("expired %d, want 0", n)
 	}
 }
+
+// TestEraseScopeHTTP: DELETE /v1/scopes/<path> erases a tenant and answers
+// with the memories that died; the other tenant is untouched; it needs the
+// whole agent, and a missing scope is unknown_id.
+func TestEraseScopeHTTP(t *testing.T) {
+	e := newEnv(t, Options{})
+	tok := e.agent("bot")
+	e.ok(e.req("POST", "/v1/scopes", tok, `{"path":"customers/acme","kind":"tenant"}`))
+	acme := []string{"Cheesedb-Scope", "customers/acme"}
+	inv := e.ok(e.req("POST", "/v1/lots", tok, `{"source_type":"email","text":"acme invoice 42"}`, acme...)).num("id")
+	mem := e.ok(e.req("POST", "/v1/memories", tok, `{"text":"acme owes 42","legs":[[`+itoa(inv)+`]]}`, acme...)).num("id")
+	other := e.ok(e.req("POST", "/v1/lots", tok, `{"source_type":"email","text":"globex"}`, "Cheesedb-Scope", "customers/globex")).num("id")
+
+	e.want(e.req("DELETE", "/v1/scopes/customers/acme", tok, "", acme...), 403, "need_root")
+	got := e.ok(e.req("DELETE", "/v1/scopes/customers/acme", tok, ""))
+	if ids := got.body["removed"].([]any); len(ids) != 1 || uint64(ids[0].(float64)) != mem {
+		t.Errorf("removed = %v, want [%d]", got.body["removed"], mem)
+	}
+	if it := e.ok(e.req("GET", "/v1/items/"+itoa(mem), tok, "")); it.body["alive"] != false || it.body["text"] != nil {
+		t.Errorf("erased memory = %v", it.body)
+	}
+	if it := e.ok(e.req("GET", "/v1/items/"+itoa(other), tok, "")); it.body["alive"] != true {
+		t.Errorf("globex lot = %v", it.body)
+	}
+	e.want(e.req("DELETE", "/v1/scopes/customers/acme", tok, ""), 404, "unknown_id")
+}

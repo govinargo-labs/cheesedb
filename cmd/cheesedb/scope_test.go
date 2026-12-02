@@ -201,3 +201,32 @@ func must[T any](v T, err error) T {
 	}
 	return v
 }
+
+// TestEraseScopeCommandLine: erase-scope erases a tenant and refuses a
+// scoped handle.
+func TestEraseScopeCommandLine(t *testing.T) {
+	withScopeHome(t)
+	for _, line := range [][]string{
+		{"agent", "create", "bot"},
+		{"scope", "bot", "acme", "tenant"},
+		{"--scope", "acme", "lot", "bot", "email", "acme: invoice 42 unpaid"}, // 2
+		{"--scope", "acme", "remember", "bot", "acme owes 42", "2"},           // 3
+	} {
+		if err := cli(t, line...); err != nil {
+			t.Fatalf("%v: %v", line, err)
+		}
+	}
+	if err := cli(t, "--scope", "acme", "erase-scope", "bot", "acme"); !errors.Is(err, cheesedb.ErrNeedRoot) {
+		t.Errorf("erase-scope under --scope: %v, want ErrNeedRoot", err)
+	}
+	out, err := cliOut(t, "erase-scope", "bot", "acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "memories removed: [3]") {
+		t.Errorf("erase-scope printed %q", out)
+	}
+	if err := cli(t, "erase-scope", "bot", "acme"); !errors.Is(err, cheesedb.ErrUnknownID) {
+		t.Errorf("erasing it again: %v, want ErrUnknownID", err)
+	}
+}

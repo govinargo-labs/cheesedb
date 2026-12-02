@@ -812,6 +812,22 @@ func (a *Agent) CreateScope(path string, k ScopeKind) error {
 	return l.CreateScope(path, k)
 }
 
+// EraseScope erases the scope at path and everything in it and below it:
+// every lot and memory dies (as if each were recalled Fair), and their
+// text, their vectors and the scope names are erased from disk. For a
+// tenant nothing outside it is touched; erasing a plain scope also
+// removes what elsewhere depended on it alone. It returns the memories
+// that died, to remove from other stores too. Root handles only
+// (ErrNeedRoot). It cannot be undone; afterwards the path is free, and a
+// write into it creates a new, empty scope.
+func (a *Agent) EraseScope(path string) ([]ID, error) {
+	l, err := a.root()
+	if err != nil {
+		return nil, err
+	}
+	return l.EraseScope(path)
+}
+
 // WouldRecall returns the memories Recall(id, m, ...) would remove now,
 // without changing anything, so a program can ask a person before a
 // permanent recall. A write in between can change the answer; Recall

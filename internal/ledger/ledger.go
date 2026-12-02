@@ -448,6 +448,64 @@ func (l *Ledger) Recall(target ID, m Mode, r Reason) ([]ID, error) {
 	return removed, nil
 }
 
+// EraseScope erases the scope at path and everything in it: one RECALL
+// record (Fair, reason Erase) whose target is the scope's SCOPE record.
+// Every lot and memory in the scope or below it dies, as if each were
+// recalled Fair, and so does what depended on them alone (for a tenant,
+// nothing outside it: ARCHITECTURE.md section 10). Then, as for an Erase
+// recall, their content, their vectors and the dead below them are erased,
+// and so are the names of the scope and the scopes below it. What is left
+// is the skeleton: ids, legs, scope parents and kinds, times. It returns
+// the memories that died, in id order.
+//
+// The path is free again afterwards: a write into it creates a new scope.
+func (l *Ledger) EraseScope(path string) ([]ID, error) {
+	names, err := splitScope(path)
+	if err != nil {
+		return nil, err
+	}
+	if len(names) == 0 {
+		return nil, fmt.Errorf("%w: the root scope cannot be erased (delete the agent instead)", ErrBadArgument)
+	}
+	l.write.Lock()
+	defer l.write.Unlock()
+	if l.stateErr != nil {
+		return nil, l.stateErr
+	}
+	l.mu.RLock()
+	sc, found := l.st.findScope(names)
+	l.mu.RUnlock()
+	if found != len(names) {
+		return nil, fmt.Errorf("%w: no scope %q", ErrUnknownID, path)
+	}
+	if err := l.loadAll(); err != nil {
+		return nil, fmt.Errorf("ledger: nothing erased, an index cannot be erased: %w", err)
+	}
+	id, err := l.log.AppendBatch([]logfile.Entry{{Type: record.TypeRecall, Structure: encodeRecall(sc, Fair, Erase)}})
+	if err != nil {
+		return nil, err
+	}
+	l.mu.Lock()
+	removed, err := l.st.eraseScope(ID(id), sc)
+	var erase []ID
+	if err == nil {
+		erase = l.st.pendingErase()
+	}
+	l.mu.Unlock()
+	if err != nil {
+		return nil, l.stateBehind(err)
+	}
+	// Lots die too, and lots are not in removed: forget every erased id.
+	l.forgetVectors(sc, erase)
+	if err := l.eraseVectors(erase); err != nil {
+		return removed, fmt.Errorf("ledger: erase %d is saved, but erasing vectors failed (the next Open retries): %w", id, err)
+	}
+	if err := l.redact(erase); err != nil {
+		return removed, fmt.Errorf("ledger: erase %d is saved, but erasing content failed (the next Open retries): %w", id, err)
+	}
+	return removed, nil
+}
+
 // ErrClock means Expire was asked to run while the clock reads earlier
 // than the newest record's write time: the clock was set back, or was
 // wrong when that record was written. Making expiries permanent with a

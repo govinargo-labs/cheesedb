@@ -274,6 +274,9 @@ func (s *state) addScope(id, parent ID, k ScopeKind, name string) error {
 	if err := s.checkNext(id); err != nil {
 		return err
 	}
+	if parent != 0 && s.isScope(parent) && !s.isLiveScope(parent) {
+		return fmt.Errorf("%w: scope %d is inside erased scope %d", errMalformed, id, parent)
+	}
 	if err := s.newScope(id, parent, k, name); err != nil {
 		return err
 	}
@@ -339,7 +342,10 @@ func (s *state) setScopeNames(read func(rec ID) (*record.Record, error)) error {
 		if parent != sc.parent || k != sc.kind || r.Redacted() != s.node(id).redacted {
 			return fmt.Errorf("%w: scope %d differs from its record", errMalformed, id)
 		}
-		sc.name = string(r.Data())
+		sc.name = ""
+		if !s.node(id).dead { // erased, maybe before its content was
+			sc.name = string(r.Data())
+		}
 		s.scopes[id] = sc
 		if sc.name == "" {
 			continue
@@ -400,8 +406,8 @@ func (s *state) addLot(id ID, pl place) error {
 	if err := s.checkNext(id); err != nil {
 		return err
 	}
-	if !s.isScope(pl.scope) {
-		return fmt.Errorf("%w: lot %d is in %d, which is not a scope", errMalformed, id, pl.scope)
+	if pl.scope != 0 && !s.isLiveScope(pl.scope) {
+		return fmt.Errorf("%w: lot %d is in %d, which is not a scope (or was erased)", errMalformed, id, pl.scope)
 	}
 	s.nodes = append(s.nodes, node{kind: record.TypeLot, scope: uint32(pl.scope), expires: pl.expires})
 	s.expiring = s.expiring || pl.expires != 0
@@ -416,8 +422,8 @@ func (s *state) addMemory(id ID, pl place, r Role, legs []Leg) error {
 	if err := s.checkNext(id); err != nil {
 		return err
 	}
-	if !s.isScope(pl.scope) {
-		return fmt.Errorf("%w: memory %d is in %d, which is not a scope", errMalformed, id, pl.scope)
+	if pl.scope != 0 && !s.isLiveScope(pl.scope) {
+		return fmt.Errorf("%w: memory %d is in %d, which is not a scope (or was erased)", errMalformed, id, pl.scope)
 	}
 	n := node{kind: record.TypeMemory, role: r, scope: uint32(pl.scope), legs: make([]leg, len(legs)), aliveLegs: uint32(len(legs)),
 		expires: s.expiry(pl.expires, legs)}
@@ -447,11 +453,17 @@ func (s *state) recall(id, target ID, m Mode) ([]ID, error) {
 		return nil, err
 	}
 	s.nodes = append(s.nodes, node{kind: record.TypeRecall})
+	removed := s.kill(target, m, nil)
+	slices.Sort(removed)
+	return removed, nil
+}
 
-	var removed []ID
+// kill kills target and what depends on it, as a recall in mode m does,
+// and adds the memories that died to removed.
+func (s *state) kill(target ID, m Mode, removed []ID) []ID {
 	t := s.node(target)
 	if m == Fair && t.dead {
-		return nil, nil // its death already reached its children
+		return removed // its death already reached its children
 	}
 	if !t.dead {
 		removed = s.die(target, removed)
@@ -487,8 +499,60 @@ func (s *state) recall(id, target ID, m Mode) ([]ID, error) {
 			}
 		}
 	}
+	return removed
+}
+
+// eraseScope records RECALL id against scope sc: every lot and memory in
+// sc or below it dies (a Fair recall of each, in id order), and so do sc
+// and the scopes below it, whose names leave the name map at once (their
+// records' content is erased with the rest). It returns the memories that
+// died, in id order. Its work is one pass over the nodes: a scope keeps
+// no list of its members.
+func (s *state) eraseScope(id, sc ID) ([]ID, error) {
+	if err := s.checkNext(id); err != nil {
+		return nil, err
+	}
+	s.nodes = append(s.nodes, node{kind: record.TypeRecall})
+	under := s.below(sc)
+	var removed []ID
+	for i := range s.nodes {
+		n := &s.nodes[i]
+		if (n.kind == record.TypeLot || n.kind == record.TypeMemory) && n.scope != 0 && under[ID(n.scope)] {
+			removed = s.kill(ID(i+1), Fair, removed)
+		}
+	}
+	for c := range under {
+		n := s.scopes[c]
+		if n.name != "" {
+			delete(s.names, scopeKey{n.parent, n.name})
+		}
+		n.name = ""
+		s.scopes[c] = n
+		s.node(c).dead = true
+	}
+	s.eraseTargets = append(s.eraseTargets, sc)
 	slices.Sort(removed)
 	return removed, nil
+}
+
+// below returns scope sc and every scope below it.
+func (s *state) below(sc ID) map[ID]bool {
+	under := map[ID]bool{}
+	for c := range s.scopes {
+		for a := c; a != 0; a = s.scopes[a].parent {
+			if a == sc {
+				under[c] = true
+				break
+			}
+		}
+	}
+	return under
+}
+
+// isLiveScope reports whether sc names a scope that has not been erased.
+func (s *state) isLiveScope(sc ID) bool {
+	_, ok := s.scopes[sc]
+	return ok && !s.node(sc).dead
 }
 
 // wouldRemove returns what recall(target, m) would remove now, in id
@@ -616,6 +680,17 @@ func (s *state) pendingErase() []ID {
 		if n.kind == record.TypeRecall {
 			continue
 		}
+		if n.kind == record.TypeScope {
+			// Erased scopes are dead; so are the scopes below them,
+			// which are not erase targets themselves.
+			if n.dead && !n.redacted {
+				ids = append(ids, id)
+			}
+			continue
+		}
+		if n.scope != 0 && s.node(ID(n.scope)).dead {
+			below[id] = true // in an erased scope
+		}
 		for _, l := range n.legs {
 			for _, p := range l.parents {
 				below[id] = below[id] || below[p]
@@ -673,7 +748,7 @@ func (s *state) apply(r *record.Record) error {
 		if err := s.checkParents(legs, 0); err != nil {
 			return fmt.Errorf("%w: memory %d: %v", errMalformed, id, err)
 		}
-		if s.isScope(pl.scope) {
+		if pl.scope == 0 || s.isLiveScope(pl.scope) {
 			if err := s.checkLinks(s.zone(pl.scope), legs); err != nil {
 				return fmt.Errorf("%w: memory %d: %v", errMalformed, id, err)
 			}
@@ -698,6 +773,13 @@ func (s *state) apply(r *record.Record) error {
 	case record.TypeRecall:
 		target, m, reason, err := decodeRecall(r.Structure, id)
 		if err != nil {
+			return err
+		}
+		if s.isLiveScope(target) {
+			if m != Fair || reason != Erase {
+				return fmt.Errorf("%w: recall %d of scope %d is not a Fair erase", errMalformed, id, target)
+			}
+			_, err := s.eraseScope(id, target)
 			return err
 		}
 		if !s.isLotOrMemory(target) {

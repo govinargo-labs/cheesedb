@@ -222,3 +222,30 @@ func TestTTLHandle(t *testing.T) {
 		t.Errorf("Expire with nothing expired: %d, %v", n, err)
 	}
 }
+
+// TestEraseScopeHandle: EraseScope erases one tenant from the root handle;
+// a scoped handle may not, and the other tenant keeps everything.
+func TestEraseScopeHandle(t *testing.T) {
+	root := openRoot(t)
+	for _, p := range []string{"acme", "globex"} {
+		if err := root.CreateScope(p, cheesedb.ScopeTenant); err != nil {
+			t.Fatal(err)
+		}
+	}
+	acme, globex := scoped(t, root, "acme"), scoped(t, root, "globex")
+	a := must(acme.AddLot("email", []byte("acme invoice 42")))
+	m := must(acme.Remember([]byte("acme owes 42"), cheesedb.Leg{a}))
+	g := must(globex.Remember([]byte("globex is fine"), cheesedb.Leg{must(globex.AddLot("email", []byte("globex")))}))
+	if _, err := acme.EraseScope("acme"); !errors.Is(err, cheesedb.ErrNeedRoot) {
+		t.Errorf("scoped EraseScope: %v, want ErrNeedRoot", err)
+	}
+	if got := must(root.EraseScope("acme")); len(got) != 1 || got[0] != m {
+		t.Errorf("EraseScope = %v, want [%d]", got, m)
+	}
+	if it := must(root.Get(m)); it.Alive || it.Data != nil {
+		t.Errorf("erased memory: alive %v, text %q", it.Alive, it.Data)
+	}
+	if got := must(globex.Active()); len(got) != 1 || got[0] != g {
+		t.Errorf("globex Active = %v, want [%d]", got, g)
+	}
+}
