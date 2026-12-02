@@ -116,7 +116,11 @@ func askCommand(args []string) error {
 	if err != nil {
 		return err
 	}
-	found, err := tools.Find(h, args[1], limit)
+	f, err := filter()
+	if err != nil {
+		return err
+	}
+	found, err := tools.FindWhere(h, args[1], limit, f)
 	if errors.Is(err, cheesedb.ErrNoIndex) {
 		return errors.New(tools.NothingYet)
 	} else if err != nil {
@@ -301,7 +305,12 @@ func searchCommand(args []string) error {
 	if err != nil {
 		return err
 	}
-	in, _ := json.Marshal(map[string]any{"query": args[1], "limit": limit})
+	fa, err := filterArgs()
+	if err != nil {
+		return err
+	}
+	fa["query"], fa["limit"] = args[1], limit
+	in, _ := json.Marshal(fa)
 	out, err := tools.Call(h, "search", in)
 	if err == nil {
 		fmt.Println(out)

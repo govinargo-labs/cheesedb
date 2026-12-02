@@ -128,6 +128,8 @@ type Ledger struct {
 	indexes map[string]*vindex
 	closed  bool // set by Close, under write
 
+	types lotTypes // source types for SourceType filters (filter.go), built on first use
+
 	// stateErr is set, under write, if a record reached the log but the
 	// state refused it. That cannot happen while the checks before each
 	// append hold; if it ever does, the state is behind the log, the next
@@ -713,13 +715,18 @@ func (l *Ledger) Active() []ID {
 // ActiveIn is Active for the lots and memories in places (scope paths)
 // or below them; see Search for what a place matches.
 func (l *Ledger) ActiveIn(places ...string) ([]ID, error) {
-	in, err := l.keepIn(places)
+	return l.ActiveWhere(Filter{}, places...)
+}
+
+// ActiveWhere is ActiveIn for the memories that also match f.
+func (l *Ledger) ActiveWhere(f Filter, places ...string) ([]ID, error) {
+	in, err := l.keep(places, f)
 	if err != nil || in == nil {
 		return l.Active(), err
 	}
 	var ids []ID
 	for _, id := range l.Active() {
-		if in(uint64(id)) {
+		if int(id) < len(in) && in[id] {
 			ids = append(ids, id)
 		}
 	}

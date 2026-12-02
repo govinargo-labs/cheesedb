@@ -230,3 +230,43 @@ func TestEraseScopeCommandLine(t *testing.T) {
 		t.Errorf("erasing it again: %v, want ErrUnknownID", err)
 	}
 }
+
+// TestFilterCommandLine: --type, --from, --since and --until narrow
+// active; other commands refuse them.
+func TestFilterCommandLine(t *testing.T) {
+	withScopeHome(t)
+	for _, line := range [][]string{
+		{"agent", "create", "bot"},
+		{"lot", "bot", "email", "invoice 42 unpaid"}, // 1
+		{"lot", "bot", "chat", "customer is angry"},  // 2
+		{"remember", "bot", "owes 42", "1"},          // 3
+		{"remember", "bot", "is angry", "2"},         // 4
+	} {
+		if err := cli(t, line...); err != nil {
+			t.Fatalf("%v: %v", line, err)
+		}
+	}
+	for _, tc := range []struct {
+		line       []string
+		has, hasnt string
+	}{
+		{[]string{"active", "bot", "--type", "email"}, "owes 42", "is angry"},
+		{[]string{"--from=2", "active", "bot"}, "is angry", "owes 42"},
+		{[]string{"active", "bot", "--since", "1h"}, "is angry", "(no live memories)"},
+		{[]string{"active", "bot", "--until", "2000-01-01"}, "(no live memories)", "owes"},
+	} {
+		out, err := cliOut(t, tc.line...)
+		if err != nil {
+			t.Fatalf("%v: %v", tc.line, err)
+		}
+		if !strings.Contains(out, tc.has) || strings.Contains(out, tc.hasnt) {
+			t.Errorf("%v printed %q, want %q and not %q", tc.line, out, tc.has, tc.hasnt)
+		}
+	}
+	if err := cli(t, "show", "bot", "--type", "email"); err == nil {
+		t.Error("show took --type")
+	}
+	if err := cli(t, "active", "bot", "--since", "yesterday"); !errors.Is(err, cheesedb.ErrBadArgument) {
+		t.Errorf("a bad --since: %v, want ErrBadArgument", err)
+	}
+}

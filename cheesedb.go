@@ -596,6 +596,56 @@ func ParseTTL(s string) (time.Duration, error) {
 	return 0, fmt.Errorf("%w: TTL %q: use a number and d, h, m or s, such as 30d", ErrBadArgument, s)
 }
 
+// ParseWhen reads a point in time for a Filter, as a person or a model
+// would write it: an age such as "7d", "12h" or "90m" (that long before
+// now, as for ParseTTL), a date such as "2025-06-01" (its start, UTC), or
+// an RFC 3339 time such as "2025-06-01T09:30:00Z".
+func ParseWhen(s string, now time.Time) (time.Time, error) {
+	if d, err := ParseTTL(s); err == nil {
+		return now.Add(-d), nil
+	}
+	if t, err := time.Parse(time.DateOnly, s); err == nil {
+		return t, nil
+	}
+	if t, err := time.Parse(time.RFC3339, s); err == nil {
+		return t, nil
+	}
+	return time.Time{}, fmt.Errorf("%w: time %q: use an age such as 7d, a date such as 2025-06-01, or an RFC 3339 time", ErrBadArgument, s)
+}
+
+// Filter narrows ActiveWhere and SearchWhere. Each field that is set must
+// match; the zero Filter matches everything. There are no operators: a
+// few plain fields a model can fill in.
+type Filter struct {
+	// Since and Until keep what was written at or after Since and before
+	// Until; the zero time is no limit. A memory's time is when it was
+	// remembered, not when its sources were.
+	Since, Until time.Time
+	// SourceType keeps lots of this source type and the memories learned
+	// from one, through any leg ("what did the emails tell me?").
+	SourceType string
+	// From keeps this lot or memory and everything learned from it,
+	// through any leg ("what came of this document?").
+	From ID
+}
+
+// ledgerFilter checks f for handle a and converts it for the ledger.
+func (a *Agent) ledgerFilter(l *ledger.Ledger, f Filter) (ledger.Filter, error) {
+	out := ledger.Filter{SourceType: f.SourceType, From: f.From}
+	if !f.Since.IsZero() {
+		out.Since = max(f.Since.UnixMilli(), 1)
+	}
+	if !f.Until.IsZero() {
+		out.Until = max(f.Until.UnixMilli(), 1)
+	}
+	if f.From != 0 {
+		if err := a.check(l, f.From, false); err != nil {
+			return out, err
+		}
+	}
+	return out, nil
+}
+
 // place is where a's writes go and how long they last.
 func (a *Agent) place() (ledger.Place, error) {
 	p := ledger.Place{Scope: a.scope}
@@ -854,6 +904,19 @@ func (a *Agent) Active() ([]ID, error) {
 	return l.ActiveIn(a.places()...)
 }
 
+// ActiveWhere is Active for the live memories that also match f.
+func (a *Agent) ActiveWhere(f Filter) ([]ID, error) {
+	l, err := a.ledger()
+	if err != nil {
+		return nil, err
+	}
+	lf, err := a.ledgerFilter(l, f)
+	if err != nil {
+		return nil, err
+	}
+	return l.ActiveWhere(lf, a.places()...)
+}
+
 // Get returns one of this agent's lots or memories.
 func (a *Agent) Get(id ID) (Item, error) {
 	l, err := a.ledger()
@@ -970,6 +1033,20 @@ func (a *Agent) Search(index string, query []float32, k int) ([]Hit, error) {
 		return nil, err
 	}
 	return l.Search(index, query, k, a.places()...)
+}
+
+// SearchWhere is Search among the lots and memories that also match f:
+// still the exact top k among them.
+func (a *Agent) SearchWhere(index string, query []float32, k int, f Filter) ([]Hit, error) {
+	l, err := a.ledger()
+	if err != nil {
+		return nil, err
+	}
+	lf, err := a.ledgerFilter(l, f)
+	if err != nil {
+		return nil, err
+	}
+	return l.SearchWhere(index, query, k, lf, a.places()...)
 }
 
 // VerifyIndex checks one index's log on disk like Verify checks the main

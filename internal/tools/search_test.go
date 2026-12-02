@@ -212,3 +212,39 @@ func TestNoModel(t *testing.T) {
 		t.Fatal("EmbedAll worked without a model")
 	}
 }
+
+// TestFilterArguments: since, until, source_type and from narrow
+// list_memories and search; a bad time is an error the model can read.
+func TestFilterArguments(t *testing.T) {
+	a := newAgent(t)
+	h := hostWith(t, a, &wordEmbedder{})
+	callH(t, h, "add_lot", `{"source_type":"email","text":"meeting on friday"}`) // 1
+	callH(t, h, "add_lot", `{"source_type":"chat","text":"tea at the meeting"}`) // 2
+	callH(t, h, "remember", `{"text":"meeting is friday","legs":[[1]]}`)         // 3
+	callH(t, h, "remember", `{"text":"tea at the meeting","legs":[[2]]}`)        // 4
+	callH(t, h, "remember", `{"text":"friday meeting with tea","legs":[[3,4]]}`) // 5
+	for _, tc := range []struct{ tool, args, want string }{
+		{"list_memories", `{"source_type":"chat"}`, "5: friday meeting with tea\n4: tea at the meeting"},
+		{"list_memories", `{"from":3}`, "5: friday meeting with tea\n3: meeting is friday"},
+		{"list_memories", `{"since":"1h"}`, "5: friday meeting with tea\n4: tea at the meeting\n3: meeting is friday"},
+		{"list_memories", `{"until":"1h"}`, "no memories"},
+		{"list_memories", `{"source_type":"fax"}`, "no memories"},
+		{"search", `{"query":"meeting","source_type":"email","limit":5}`, "5:"},
+	} {
+		got := callH(t, h, tc.tool, tc.args)
+		if tc.tool == "search" {
+			if lines := strings.Split(got, "\n"); len(lines) != 2 || strings.Contains(got, "4:") {
+				t.Errorf("search %s = %q, want 3 and 5 only", tc.args, got)
+			}
+			continue
+		}
+		if got != tc.want {
+			t.Errorf("%s %s = %q, want %q", tc.tool, tc.args, got, tc.want)
+		}
+	}
+	for _, args := range []string{`{"since":"last week"}`, `{"from":99}`} {
+		if _, err := Call(h, "list_memories", []byte(args)); err == nil {
+			t.Errorf("list_memories %s: no error", args)
+		}
+	}
+}

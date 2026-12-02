@@ -142,6 +142,14 @@ Scopes (parts of one agent, e.g. one per customer)
                                               below it and the cited ones (read only);
                                               also for mcp: cheesedb --scope acme mcp bot
 
+Filters (active, search and ask)
+  --since 7d | 2025-06-01                     only what was written since then
+  --until 7d | 2025-06-01                     only what was written before then
+  --type email                                only sources of that type, and what was
+                                              learned from them
+  --from <id>                                 only that lot or memory and what was learned
+                                              from it
+
 Expiry
   cheesedb <command> <agent> --ttl 30d ...    what the command writes is forgotten after
                                               30 days (d, h, m or s): hidden at once, made
@@ -207,23 +215,73 @@ var (
 	scopeFlag string
 	citeFlags []string
 	ttlFlag   string // --ttl: what the command writes expires after this long
+
+	// filterFlags holds --since, --until, --type and --from, by the name
+	// of the MCP argument each one fills (since, until, source_type,
+	// from). Only active, search and ask take them.
+	filterFlags map[string]string
 )
+
+// filterFlagNames maps each filter flag to its MCP argument name.
+var filterFlagNames = map[string]string{"--since": "since", "--until": "until", "--type": "source_type", "--from": "from"}
+
+// filterArgs returns the filter flags as tool arguments (from as a number).
+func filterArgs() (map[string]any, error) {
+	out := map[string]any{}
+	for k, v := range filterFlags {
+		out[k] = v
+		if k == "from" {
+			n, err := strconv.ParseUint(v, 10, 64)
+			if err != nil || n == 0 {
+				return nil, fmt.Errorf("--from needs an id, got %q", v)
+			}
+			out[k] = n
+		}
+	}
+	return out, nil
+}
+
+// filter returns the filter flags as a cheesedb.Filter.
+func filter() (cheesedb.Filter, error) {
+	var f cheesedb.Filter
+	args, err := filterArgs()
+	if err != nil {
+		return f, err
+	}
+	now := time.Now()
+	if v, ok := args["since"].(string); ok {
+		if f.Since, err = cheesedb.ParseWhen(v, now); err != nil {
+			return f, err
+		}
+	}
+	if v, ok := args["until"].(string); ok {
+		if f.Until, err = cheesedb.ParseWhen(v, now); err != nil {
+			return f, err
+		}
+	}
+	f.SourceType = filterFlags["source_type"]
+	if n, ok := args["from"].(uint64); ok {
+		f.From = cheesedb.ID(n)
+	}
+	return f, nil
+}
 
 // takeScopeFlags removes "--scope <path>" and "--cite <path>" (each also
 // as --flag=path; --cite may repeat) from args, wherever they are, and
 // sets scopeFlag and citeFlags.
 func takeScopeFlags(args []string) ([]string, error) {
-	scopeFlag, citeFlags, ttlFlag = "", nil, ""
+	scopeFlag, citeFlags, ttlFlag, filterFlags = "", nil, "", map[string]string{}
 	var rest []string
 	for i := 0; i < len(args); i++ {
 		name, val, hasVal := strings.Cut(args[i], "=")
-		if name != "--scope" && name != "--cite" && name != "--ttl" {
+		_, isFilter := filterFlagNames[name]
+		if name != "--scope" && name != "--cite" && name != "--ttl" && !isFilter {
 			rest = append(rest, args[i])
 			continue
 		}
 		if !hasVal {
 			if i+1 >= len(args) {
-				return nil, fmt.Errorf("%s needs a scope path, such as customers/acme", name)
+				return nil, fmt.Errorf("%s needs a value; see: cheesedb help", name)
 			}
 			i++
 			val = args[i]
@@ -233,8 +291,10 @@ func takeScopeFlags(args []string) ([]string, error) {
 			scopeFlag = val
 		case "--ttl":
 			ttlFlag = val
-		default:
+		case "--cite":
 			citeFlags = append(citeFlags, val)
+		default:
+			filterFlags[filterFlagNames[name]] = val
 		}
 	}
 	return rest, nil
@@ -253,6 +313,9 @@ func run(args []string) error {
 	cmd, args := args[0], args[1:]
 	if scoped && (cmd == "serve" || cmd == "demo" || cmd == "agent") {
 		return fmt.Errorf("%s does not take --scope, --cite or --ttl", cmd)
+	}
+	if len(filterFlags) > 0 && cmd != "active" && cmd != "search" && cmd != "ask" {
+		return fmt.Errorf("%s does not take --since, --until, --type or --from (active, search and ask do)", cmd)
 	}
 	need := func(n int) error {
 		if len(args) < n {
@@ -571,7 +634,11 @@ func show(a *cheesedb.Agent) error {
 }
 
 func active(a *cheesedb.Agent) error {
-	ids, err := a.Active()
+	f, err := filter()
+	if err != nil {
+		return err
+	}
+	ids, err := a.ActiveWhere(f)
 	if err != nil {
 		return err
 	}

@@ -31,6 +31,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -125,10 +126,12 @@ func List(h Host) []Tool {
 		{
 			Name: "list_memories",
 			Description: "List the memories you still have, newest first, one per line as id: text. " +
-				"If there are more, the last line says which before value fetches the next page.",
+				"If there are more, the last line says which before value fetches the next page. " +
+				"The optional since, until, source_type and from narrow the list.",
 			InputSchema: json.RawMessage(`{"type":"object","properties":{` +
 				`"limit":{"type":"integer","minimum":1,"maximum":200,"description":"default 50"},` +
-				`"before":{"type":"integer","minimum":1,"description":"only memories with a smaller id"}},` +
+				`"before":{"type":"integer","minimum":1,"description":"only memories with a smaller id"},` +
+				filterSchema + `},` +
 				`"additionalProperties":false}`),
 		},
 	}
@@ -136,14 +139,48 @@ func List(h Host) []Tool {
 		list = append(list, Tool{
 			Name: "search",
 			Description: "Find the memories closest in meaning to a question or topic, best match first, one per line as id: text. " +
-				"Recalled memories never appear. Use it before answering from memory.",
+				"Recalled memories never appear. Use it before answering from memory. " +
+				"The optional since, until, source_type and from narrow the search.",
 			InputSchema: json.RawMessage(`{"type":"object","properties":{` +
 				`"query":{"type":"string","description":"what you want to know about"},` +
-				`"limit":{"type":"integer","minimum":1,"maximum":50,"description":"default 10"}},` +
+				`"limit":{"type":"integer","minimum":1,"maximum":50,"description":"default 10"},` +
+				filterSchema + `},` +
 				`"required":["query"],"additionalProperties":false}`),
 		})
 	}
 	return list
+}
+
+// filterSchema is the optional filter arguments of list_memories and
+// search: plain fields, no operators, so a model fills them in easily.
+const filterSchema = `"since":{"type":"string","description":"optional: only what was written since then: an age such as 7d or 12h, or a date such as 2025-06-01"},` +
+	`"until":{"type":"string","description":"optional: only what was written before then, same forms as since"},` +
+	`"source_type":{"type":"string","description":"optional: only sources of this type (as given to add_lot, e.g. email) and what was learned from them"},` +
+	`"from":{"type":"integer","minimum":1,"description":"optional: only this lot or memory and what was learned from it"}`
+
+// filterIn is the filter arguments as a tool receives them.
+type filterIn struct {
+	Since      string      `json:"since"`
+	Until      string      `json:"until"`
+	SourceType string      `json:"source_type"`
+	From       cheesedb.ID `json:"from"`
+}
+
+func (in filterIn) filter() (cheesedb.Filter, error) {
+	f := cheesedb.Filter{SourceType: in.SourceType, From: in.From}
+	now := time.Now()
+	var err error
+	if in.Since != "" {
+		if f.Since, err = cheesedb.ParseWhen(in.Since, now); err != nil {
+			return f, err
+		}
+	}
+	if in.Until != "" {
+		if f.Until, err = cheesedb.ParseWhen(in.Until, now); err != nil {
+			return f, err
+		}
+	}
+	return f, nil
 }
 
 // Instructions returns the server instructions: how the tools fit
@@ -308,8 +345,13 @@ func search(h Host, args []byte) (string, error) {
 	var in struct {
 		Query string `json:"query"`
 		Limit int    `json:"limit"`
+		filterIn
 	}
 	if err := decode(args, &in); err != nil {
+		return "", err
+	}
+	f, err := in.filter()
+	if err != nil {
 		return "", err
 	}
 	if in.Query == "" {
@@ -321,7 +363,7 @@ func search(h Host, args []byte) (string, error) {
 	if in.Limit < 0 || in.Limit > 50 {
 		return "", errors.New("limit must be 1 to 50")
 	}
-	found, err := Find(h, in.Query, in.Limit)
+	found, err := FindWhere(h, in.Query, in.Limit, f)
 	if errors.Is(err, cheesedb.ErrNoIndex) {
 		return NothingYet, nil
 	} else if err != nil {
@@ -353,6 +395,11 @@ type Found struct {
 // results to a model themselves (cheesedb ask). It returns
 // cheesedb.ErrNoIndex when nothing is searchable yet.
 func Find(h Host, query string, limit int) ([]Found, error) {
+	return FindWhere(h, query, limit, cheesedb.Filter{})
+}
+
+// FindWhere is Find among the memories that match f.
+func FindWhere(h Host, query string, limit int, f cheesedb.Filter) ([]Found, error) {
 	if h.Embed == nil {
 		return nil, errors.New("search needs an embedding model")
 	}
@@ -368,7 +415,7 @@ func Find(h Host, query string, limit int) ([]Found, error) {
 	if err := useIndex(a, h.Embed.Model(), len(vec), false); err != nil {
 		return nil, err
 	}
-	hits, err := a.Search(Index, vec, limit)
+	hits, err := a.SearchWhere(Index, vec, limit, f)
 	if err != nil {
 		return nil, err
 	}
@@ -788,8 +835,13 @@ func listMemories(a *cheesedb.Agent, args []byte) (string, error) {
 	var in struct {
 		Limit  int         `json:"limit"`
 		Before cheesedb.ID `json:"before"`
+		filterIn
 	}
 	if err := decode(args, &in); err != nil {
+		return "", err
+	}
+	f, err := in.filter()
+	if err != nil {
 		return "", err
 	}
 	if in.Limit == 0 {
@@ -798,7 +850,7 @@ func listMemories(a *cheesedb.Agent, args []byte) (string, error) {
 	if in.Limit < 0 || in.Limit > 200 {
 		return "", errors.New("limit must be 1 to 200")
 	}
-	ids, err := a.Active() // live memories, oldest first
+	ids, err := a.ActiveWhere(f) // live memories, oldest first
 	if err != nil {
 		return "", err
 	}

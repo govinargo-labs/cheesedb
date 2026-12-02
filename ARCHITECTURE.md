@@ -927,3 +927,15 @@ A summary is a memory with role 1 (`RoleSummary`), written by `Agent.Summarize(t
 - **Rewriting.** After a recall, `Agent.Rewritable(recalled, removed)` lists the summaries among the removed that still have live sources the handle can see (the recalled id itself is left out). The old summary stays dead; recall is permanent. **cheesedb never writes the new summary and never calls a model for it.** It only reports: the MCP `recall` reply tells the model which sources are left and to store a new summary with `remember`, `summary: true`; `POST /v1/recall` answers a `rewrite` list (`{"summary", "sources"}`); `cheesedb recall` prints the `cheesedb remember --summary` line to run.
 - **No link from new to old.** The new summary is an ordinary write with its own legs; nothing records that it replaces the old one. So the list is only known at recall time: a later call cannot tell which summaries were already rewritten.
 
+
+## 12. Filters
+
+`Agent.ActiveWhere(f)` and `Agent.SearchWhere(index, q, k, f)` take a `Filter` of four plain fields; each one that is set must match, and there are no operators (a model fills in fields, not a query). They combine with the handle's scope, and expired items stay hidden. Search with a filter is still the exact top k among what matches: the filter is the same yes/no list by record id that scopes use (`keep`, in `internal/ledger/filter.go`), skipped in both rounds of the index search.
+
+| Field | Keeps | How, and what it costs |
+|---|---|---|
+| `Since`, `Until` | what was written at or after `Since`, before `Until` | `written` never goes down along the log, so a time range is an id range: two binary searches over the records on disk (about 20 reads each at 1M records). No write time is kept in memory. A memory's time is when it was remembered. |
+| `SourceType` | lots of that source type, and memories with one in their ancestry (through any leg) | One pass in id order (parents come first). Source types live only in the LOT records, so the first such filter reads every lot once and caches its type as a 2-byte number by record id (`Ledger.types`, in RAM, gone on close); later calls read only lots added since. An agent that never filters by source type pays nothing. |
+| `From` | that lot or memory and everything below it (through any leg) | A walk down the child links, as for a recall. Must be an item the handle can see (`ErrUnknownID`). |
+
+Entry points: MCP `list_memories` and `search` take `since`, `until`, `source_type` and `from`; `GET /v1/memories?since=7d&source_type=email&from=12` and the same fields in the body of `POST /v1/indexes/{name}/search`; the command's `--since`, `--until`, `--type` and `--from` on `active`, `search` and `ask`. Times are read by `ParseWhen`: an age (`7d`, `12h`), a date (`2025-06-01`, UTC) or RFC 3339.

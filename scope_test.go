@@ -249,3 +249,36 @@ func TestEraseScopeHandle(t *testing.T) {
 		t.Errorf("globex Active = %v, want [%d]", got, g)
 	}
 }
+
+// TestFilterHandle: a Filter works inside a scoped handle's view, and
+// From must name something the handle can see.
+func TestFilterHandle(t *testing.T) {
+	root := openRoot(t)
+	for _, p := range []string{"acme", "globex"} {
+		if err := root.CreateScope(p, cheesedb.ScopeTenant); err != nil {
+			t.Fatal(err)
+		}
+	}
+	acme, globex := scoped(t, root, "acme"), scoped(t, root, "globex")
+	mail := must(acme.AddLot("email", []byte("acme invoice")))
+	chat := must(acme.AddLot("chat", []byte("acme angry")))
+	m1 := must(acme.Remember([]byte("acme owes"), cheesedb.Leg{mail}))
+	must(acme.Remember([]byte("acme is angry"), cheesedb.Leg{chat}))
+	g := must(globex.AddLot("email", []byte("globex invoice")))
+	must(globex.Remember([]byte("globex owes"), cheesedb.Leg{g}))
+
+	if got := must(acme.ActiveWhere(cheesedb.Filter{SourceType: "email"})); len(got) != 1 || got[0] != m1 {
+		t.Errorf("acme emails = %v, want [%d] (not globex's)", got, m1)
+	}
+	if _, err := acme.ActiveWhere(cheesedb.Filter{From: g}); !errors.Is(err, cheesedb.ErrUnknownID) {
+		t.Errorf("From globex's lot: %v, want ErrUnknownID", err)
+	}
+	future := cheesedb.Filter{Since: time.Now().Add(time.Hour)}
+	if got := must(root.ActiveWhere(future)); len(got) != 0 {
+		t.Errorf("since an hour from now = %v", got)
+	}
+	week, _ := cheesedb.ParseWhen("7d", time.Unix(1_000_000, 0))
+	if week.Unix() != 1_000_000-7*86400 {
+		t.Errorf("ParseWhen(7d) = %v", week)
+	}
+}

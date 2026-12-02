@@ -598,12 +598,27 @@ func vectorBytes(v []float32) []byte {
 // exist matches nothing, and "" (the root) matches everything. The result
 // is still the exact top k among them.
 func (l *Ledger) Search(name string, query []float32, k int, places ...string) ([]Hit, error) {
+	return l.SearchWhere(name, query, k, Filter{}, places...)
+}
+
+// SearchWhere is Search among the lots and memories that also match f.
+// The result is still the exact top k among them.
+//
+// The filter is built once, from the state as it is now; items written
+// after that are not returned by this search. It also leaves out what has
+// expired by now, so an expired item is gone from searches and lists at
+// once, before Expire records it.
+func (l *Ledger) SearchWhere(name string, query []float32, k int, f Filter, places ...string) ([]Hit, error) {
 	if k < 1 {
 		return nil, fmt.Errorf("%w: k must be at least 1, got %d", ErrBadArgument, k)
 	}
-	keep, err := l.keepIn(places)
+	in, err := l.keep(places, f)
 	if err != nil {
 		return nil, err
+	}
+	var keep func(target uint64) bool
+	if in != nil {
+		keep = func(t uint64) bool { return t < uint64(len(in)) && in[t] }
 	}
 	for try := 1; ; try++ {
 		ix, err := l.loaded(name)
@@ -649,33 +664,6 @@ func (l *Ledger) Search(name string, query []float32, k int, places ...string) (
 		//lint:ignore SA2001 an empty critical section is the point: it waits for the Recall
 		l.write.Unlock()
 	}
-}
-
-// keepIn returns the filter for a search in places: nil (no filter) when
-// places is empty or holds the root. The filter is built once, from the
-// state as it is now; items written after that are not returned by this
-// search.
-//
-// The filter also leaves out what has expired by now, so an expired item is
-// gone from searches and lists at once, before Expire records it.
-func (l *Ledger) keepIn(places []string) (func(target uint64) bool, error) {
-	all := len(places) == 0
-	paths := make([][]string, 0, len(places))
-	for _, p := range places {
-		names, err := splitScope(p)
-		if err != nil {
-			return nil, err
-		}
-		all = all || len(names) == 0 // the root: everything
-		paths = append(paths, names)
-	}
-	l.mu.RLock()
-	defer l.mu.RUnlock()
-	if all && !l.st.expiring {
-		return nil, nil
-	}
-	in := l.st.inPlaces(paths, all, nowSec())
-	return func(t uint64) bool { return t < uint64(len(in)) && in[t] }, nil
 }
 
 // readVector reads the full float32 vector of VECTOR record rec from the

@@ -129,7 +129,18 @@ func (s *Server) active(w http.ResponseWriter, r *http.Request, a *cheesedb.Agen
 		s.writeErr(w, err)
 		return
 	}
-	ids, err := a.Active() // ascending
+	from, err := queryInt(r, "from", 0, 1, -1)
+	if err != nil {
+		s.writeErr(w, err)
+		return
+	}
+	q := r.URL.Query()
+	f, err := filterOf(q.Get("since"), q.Get("until"), q.Get("source_type"), cheesedb.ID(from))
+	if err != nil {
+		s.writeErr(w, err)
+		return
+	}
+	ids, err := a.ActiveWhere(f) // ascending
 	if err != nil {
 		s.writeErr(w, err)
 		return
@@ -146,6 +157,25 @@ func (s *Server) active(w http.ResponseWriter, r *http.Request, a *cheesedb.Agen
 	slices.Reverse(ids)
 	out["ids"] = nonNil(ids)
 	writeJSON(w, http.StatusOK, out)
+}
+
+// filterOf builds a cheesedb.Filter from request values: since and until
+// in any form cheesedb.ParseWhen reads ("7d", "2025-06-01", RFC 3339).
+func filterOf(since, until, sourceType string, from cheesedb.ID) (cheesedb.Filter, error) {
+	f := cheesedb.Filter{SourceType: sourceType, From: from}
+	now := time.Now()
+	var err error
+	if since != "" {
+		if f.Since, err = cheesedb.ParseWhen(since, now); err != nil {
+			return f, err
+		}
+	}
+	if until != "" {
+		if f.Until, err = cheesedb.ParseWhen(until, now); err != nil {
+			return f, err
+		}
+	}
+	return f, nil
 }
 
 func (s *Server) get(w http.ResponseWriter, r *http.Request, a *cheesedb.Agent) {
@@ -430,8 +460,12 @@ func (s *Server) embed(w http.ResponseWriter, r *http.Request, a *cheesedb.Agent
 
 func (s *Server) search(w http.ResponseWriter, r *http.Request, a *cheesedb.Agent) {
 	var in struct {
-		Vector []float32 `json:"vector"`
-		K      *int      `json:"k"`
+		Vector     []float32   `json:"vector"`
+		K          *int        `json:"k"`
+		Since      string      `json:"since"`
+		Until      string      `json:"until"`
+		SourceType string      `json:"source_type"`
+		From       cheesedb.ID `json:"from"`
 	}
 	if !s.readJSON(w, r, &in) {
 		return
@@ -444,7 +478,12 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request, a *cheesedb.Agen
 		s.writeErr(w, badRequest("k must be 1 to %d", maxK))
 		return
 	}
-	hits, err := a.Search(r.PathValue("name"), in.Vector, k)
+	f, err := filterOf(in.Since, in.Until, in.SourceType, in.From)
+	if err != nil {
+		s.writeErr(w, err)
+		return
+	}
+	hits, err := a.SearchWhere(r.PathValue("name"), in.Vector, k, f)
 	if err != nil {
 		s.writeErr(w, err)
 		return

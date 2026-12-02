@@ -97,3 +97,43 @@ func TestEraseScopeHTTP(t *testing.T) {
 	}
 	e.want(e.req("DELETE", "/v1/scopes/customers/acme", tok, ""), 404, "unknown_id")
 }
+
+// TestFiltersHTTP: GET /v1/memories takes since, until, source_type and
+// from; search takes the same in its body; a bad time is bad_request.
+func TestFiltersHTTP(t *testing.T) {
+	e := newEnv(t, Options{})
+	tok := e.agent("bot")
+	mail := e.ok(e.req("POST", "/v1/lots", tok, `{"source_type":"email","text":"invoice 42"}`)).num("id")
+	chat := e.ok(e.req("POST", "/v1/lots", tok, `{"source_type":"chat","text":"angry"}`)).num("id")
+	m1 := e.ok(e.req("POST", "/v1/memories", tok, `{"text":"owes 42","legs":[[`+itoa(mail)+`]]}`)).num("id")
+	m2 := e.ok(e.req("POST", "/v1/memories", tok, `{"text":"is angry","legs":[[`+itoa(chat)+`]]}`)).num("id")
+	ids := func(path string) []uint64 {
+		t.Helper()
+		var out []uint64
+		for _, v := range e.ok(e.req("GET", path, tok, "")).body["ids"].([]any) {
+			out = append(out, uint64(v.(float64)))
+		}
+		return out
+	}
+	if got := ids("/v1/memories?source_type=email"); len(got) != 1 || got[0] != m1 {
+		t.Errorf("source_type=email: %v, want [%d]", got, m1)
+	}
+	if got := ids("/v1/memories?from=" + itoa(chat)); len(got) != 1 || got[0] != m2 {
+		t.Errorf("from=chat: %v, want [%d]", got, m2)
+	}
+	if got := ids("/v1/memories?since=1h"); len(got) != 2 {
+		t.Errorf("since=1h: %v, want both", got)
+	}
+	if got := ids("/v1/memories?until=2000-01-01"); len(got) != 0 {
+		t.Errorf("until=2000-01-01: %v, want none", got)
+	}
+	e.want(e.req("GET", "/v1/memories?since=yesterday", tok, ""), 400, "bad_request")
+	e.want(e.req("GET", "/v1/memories?from=999", tok, ""), 404, "unknown_id")
+
+	e.ok(e.req("PUT", "/v1/indexes/default", tok, `{"dims":2,"label":"test"}`))
+	e.ok(e.req("POST", "/v1/indexes/default/vectors", tok, `{"items":[{"id":`+itoa(m1)+`,"vector":[1,0]},{"id":`+itoa(m2)+`,"vector":[1,0.1]}]}`))
+	hits := e.ok(e.req("POST", "/v1/indexes/default/search", tok, `{"vector":[1,0.1],"k":5,"source_type":"email"}`)).body["hits"].([]any)
+	if len(hits) != 1 || uint64(hits[0].(map[string]any)["id"].(float64)) != m1 {
+		t.Errorf("filtered search = %v, want only %d", hits, m1)
+	}
+}
