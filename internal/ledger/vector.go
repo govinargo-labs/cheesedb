@@ -592,9 +592,18 @@ func vectorBytes(v []float32) []byte {
 // search of an index loads it, which reads its whole log. It returns fewer
 // than k only when the index holds fewer live vectors, or, rarely, when
 // recalls keep landing during the search.
-func (l *Ledger) Search(name string, query []float32, k int) ([]Hit, error) {
+//
+// With places (scope paths such as "customers/acme"), it searches only
+// lots and memories in those scopes or below them; a place that does not
+// exist matches nothing, and "" (the root) matches everything. The result
+// is still the exact top k among them.
+func (l *Ledger) Search(name string, query []float32, k int, places ...string) ([]Hit, error) {
 	if k < 1 {
 		return nil, fmt.Errorf("%w: k must be at least 1, got %d", ErrBadArgument, k)
+	}
+	keep, err := l.keepIn(places)
+	if err != nil {
+		return nil, err
 	}
 	for try := 1; ; try++ {
 		ix, err := l.loaded(name)
@@ -611,7 +620,7 @@ func (l *Ledger) Search(name string, query []float32, k int) ([]Hit, error) {
 		if err == nil {
 			// Holding ix.mu (read) keeps every row's record unredacted:
 			// a vector leaves the index before its record is erased.
-			raw, err = ix.idx.Search(q, k, ix.readVector)
+			raw, err = ix.idx.Search(q, k, ix.readVector, keep)
 		}
 		ix.mu.RUnlock()
 		if err != nil {
@@ -640,6 +649,31 @@ func (l *Ledger) Search(name string, query []float32, k int) ([]Hit, error) {
 		//lint:ignore SA2001 an empty critical section is the point: it waits for the Recall
 		l.write.Unlock()
 	}
+}
+
+// keepIn returns the filter for a search in places: nil (no filter) when
+// places is empty or holds the root. The filter is built once, from the
+// state as it is now; items written after that are not returned by this
+// search.
+func (l *Ledger) keepIn(places []string) (func(target uint64) bool, error) {
+	if len(places) == 0 {
+		return nil, nil
+	}
+	paths := make([][]string, len(places))
+	for i, p := range places {
+		names, err := splitScope(p)
+		if err != nil {
+			return nil, err
+		}
+		if len(names) == 0 {
+			return nil, nil // the root: everything
+		}
+		paths[i] = names
+	}
+	l.mu.RLock()
+	in := l.st.inPlaces(paths)
+	l.mu.RUnlock()
+	return func(t uint64) bool { return t < uint64(len(in)) && in[t] }, nil
 }
 
 // readVector reads the full float32 vector of VECTOR record rec from the

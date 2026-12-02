@@ -219,7 +219,9 @@ func (x *Index) Remove(target uint64) (rec uint64, ok bool) {
 
 // Search returns the k targets whose vectors are closest to q, best first.
 // q must come from Normalize. Ties are ordered by target id, so the same
-// index and search always give the same answer.
+// index and search always give the same answer. If keep is not nil, only
+// targets it returns true for are considered: they are skipped before any
+// scoring, so the result is exactly the top k among them.
 //
 // It works in two rounds:
 //
@@ -232,7 +234,7 @@ func (x *Index) Remove(target uint64) (rec uint64, ok bool) {
 //
 // The slack also covers the tiny rounding errors of float32 math in both
 // rounds (see roundOff).
-func (x *Index) Search(q []float32, k int, exact Exact) ([]Hit, error) {
+func (x *Index) Search(q []float32, k int, exact Exact, keep func(target uint64) bool) ([]Hit, error) {
 	n := len(x.target)
 	if k <= 0 || n == 0 {
 		return nil, nil
@@ -248,7 +250,7 @@ func (x *Index) Search(q []float32, k int, exact Exact) ([]Hit, error) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			sure[p] = x.estimate(q, k, est, p*n/parts, (p+1)*n/parts)
+			sure[p] = x.estimate(q, k, est, p*n/parts, (p+1)*n/parts, keep)
 		}()
 	}
 	wg.Wait()
@@ -264,6 +266,9 @@ func (x *Index) Search(q []float32, k int, exact Exact) ([]Hit, error) {
 	round := roundOff(x.dims)
 	var best topK
 	for r, e := range est {
+		if keep != nil && !keep(x.target[r]) {
+			continue
+		}
 		if e+x.slack[r]+round < bar {
 			continue
 		}
@@ -281,11 +286,15 @@ func (x *Index) Search(q []float32, k int, exact Exact) ([]Hit, error) {
 
 // estimate gives each row from "from" up to (not including) "to" a quick
 // score from its rounded copy and stores it in est. It returns the k best
-// scores those rows are certain to reach.
-func (x *Index) estimate(q []float32, k int, est []float32, from, to int) topK {
+// scores those rows are certain to reach. Rows keep refuses are skipped,
+// so the bar comes only from rows that may be returned.
+func (x *Index) estimate(q []float32, k int, est []float32, from, to int, keep func(uint64) bool) topK {
 	t := make(topK, 0, min(k, to-from))
 	round := roundOff(x.dims)
 	for r := from; r < to; r++ {
+		if keep != nil && !keep(x.target[r]) {
+			continue
+		}
 		est[r] = x.scale[r] * dot8(q, x.codes[r*x.dims:(r+1)*x.dims])
 		t = t.offer(Hit{Target: x.target[r], Score: est[r] - x.slack[r] - round}, k)
 	}

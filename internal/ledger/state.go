@@ -182,6 +182,36 @@ func (s *state) findScope(names []string) (ID, int) {
 	return sc, len(names)
 }
 
+// inPlaces returns, by record id, which records are lots or memories in
+// the scopes at paths or below them. Paths that do not exist match
+// nothing. It looks at each scope once (walking up to the root, at most
+// maxScopeDepth steps) and at each node once.
+func (s *state) inPlaces(paths [][]string) []bool {
+	want := map[ID]bool{}
+	for _, names := range paths {
+		if sc, found := s.findScope(names); found == len(names) {
+			want[sc] = true
+		}
+	}
+	under := map[ID]bool{} // scope -> in or below a wanted one
+	for sc := range s.scopes {
+		for a := sc; a != 0; a = s.scopes[a].parent {
+			if want[a] {
+				under[sc] = true
+				break
+			}
+		}
+	}
+	in := make([]bool, len(s.nodes)+1)
+	for i := range s.nodes {
+		n := &s.nodes[i]
+		if (n.kind == record.TypeLot || n.kind == record.TypeMemory) && n.scope != 0 && under[ID(n.scope)] {
+			in[i+1] = true
+		}
+	}
+	return in
+}
+
 // scopePlan is what a write into a scope path must add first: the SCOPE
 // records for the names that do not exist yet. Ids are known in advance
 // because only holders of the ledger's write lock append to the main log,

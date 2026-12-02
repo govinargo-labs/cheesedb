@@ -399,3 +399,54 @@ func TestStateBehindStopsWrites(t *testing.T) {
 		t.Fatal("a recall after the state fell behind was accepted")
 	}
 }
+
+// TestSearchInPlaces: a search given places returns only lots and
+// memories in those scopes or below them, exactly the top k among them;
+// "acme" does not match "acme-corp"; a missing place matches nothing; the
+// root, or no place, matches everything; a bad path is refused.
+func TestSearchInPlaces(t *testing.T) {
+	l := mustOpen(t, t.TempDir())
+	defer l.Close()
+	if err := l.CreateIndex("default", testDims, ""); err != nil {
+		t.Fatal(err)
+	}
+	scopeOf := map[ID]string{}
+	for i, sc := range []string{"", "acme", "acme/billing", "acme/support", "acme-corp", "globex", "globex/billing"} {
+		for j := range 5 {
+			id := must(l.AddLotIn(Place{Scope: sc}, "x", []byte{byte(i), byte(j)}))
+			scopeOf[id] = sc
+			if err := l.Embed("default", id, vecFor(id)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	all := must(l.Search("default", vecFor(1), 100))
+	for _, c := range []struct {
+		places []string
+		match  func(sc string) bool
+	}{
+		{[]string{"acme"}, func(sc string) bool { return sc == "acme" || strings.HasPrefix(sc, "acme/") }},
+		{[]string{"acme/billing"}, func(sc string) bool { return sc == "acme/billing" }},
+		{[]string{"acme/billing", "globex"}, func(sc string) bool { return sc == "acme/billing" || strings.HasPrefix(sc, "globex") }},
+		{[]string{"acme-corp"}, func(sc string) bool { return sc == "acme-corp" }},
+		{[]string{"nowhere"}, func(string) bool { return false }},
+		{[]string{""}, func(string) bool { return true }},
+		{nil, func(string) bool { return true }},
+	} {
+		for _, k := range []int{1, 3, 100} {
+			var want []Hit // the top k of the unfiltered ranking that match
+			for _, h := range all {
+				if c.match(scopeOf[h.ID]) && len(want) < k {
+					want = append(want, h)
+				}
+			}
+			got := must(l.Search("default", vecFor(1), k, c.places...))
+			if !slices.Equal(got, want) {
+				t.Errorf("places %q, k %d: got %v, want %v", c.places, k, got, want)
+			}
+		}
+	}
+	if _, err := l.Search("default", vecFor(1), 3, "Acme"); !errors.Is(err, ErrBadArgument) {
+		t.Errorf("bad path: got %v, want ErrBadArgument", err)
+	}
+}
