@@ -246,6 +246,27 @@ func (s *Server) withAgent(f agentFunc) http.HandlerFunc {
 		}
 		defer a.Close()
 		s.warm.keep(tok)
+		// Cheesedb-Scope and Cheesedb-Cite limit this request to a scope
+		// (Agent.Scope); without them it sees the whole agent. Cite may
+		// repeat, or list scopes separated by commas.
+		scope := r.Header.Get("Cheesedb-Scope")
+		var cite []string
+		for _, v := range r.Header.Values("Cheesedb-Cite") {
+			for c := range strings.SplitSeq(v, ",") {
+				if c = strings.TrimSpace(c); c != "" {
+					cite = append(cite, c)
+				}
+			}
+		}
+		if scope != "" || len(cite) > 0 {
+			h, err := a.Scope(scope, cite...)
+			if err != nil {
+				s.writeErr(w, err)
+				return
+			}
+			defer h.Close()
+			a = h
+		}
 		f(w, r, a)
 	}
 }
@@ -321,6 +342,12 @@ func errStatus(err error) (int, string) {
 		return http.StatusConflict, "recalled"
 	case errors.Is(err, cheesedb.ErrIndexExists):
 		return http.StatusConflict, "index_exists"
+	case errors.Is(err, cheesedb.ErrScopeExists):
+		return http.StatusConflict, "scope_exists"
+	case errors.Is(err, cheesedb.ErrScopeLink):
+		return http.StatusConflict, "scope_link"
+	case errors.Is(err, cheesedb.ErrNeedRoot):
+		return http.StatusForbidden, "need_root"
 	case errors.Is(err, cheesedb.ErrAgentExists):
 		return http.StatusConflict, "agent_exists"
 	case errors.Is(err, cheesedb.ErrAgentInUse):

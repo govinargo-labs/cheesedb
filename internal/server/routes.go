@@ -41,6 +41,7 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /v1/compact", s.withAgent(s.compact))
 	m.HandleFunc("POST /v1/verify", s.withAgent(s.verify))
 	m.HandleFunc("GET /v1/report", s.withAgent(s.report))
+	m.HandleFunc("POST /v1/scopes", s.withAgent(s.createScope))
 
 	m.HandleFunc("GET /v1/indexes", s.withAgent(s.indexes))
 	m.HandleFunc("PUT /v1/indexes/{name}", s.withAgent(s.createIndex))
@@ -148,7 +149,11 @@ func (s *Server) get(w http.ResponseWriter, r *http.Request, a *cheesedb.Agent) 
 		s.writeErr(w, err)
 		return
 	}
-	out := map[string]any{"id": it.ID, "kind": kindName(it.Kind), "alive": it.Alive, "redacted": it.Redacted}
+	out := map[string]any{"id": it.ID, "kind": kindName(it.Kind), "alive": it.Alive, "redacted": it.Redacted,
+		"scope": it.Scope, "written": it.Written}
+	if it.Expires != 0 {
+		out["expires"] = it.Expires
+	}
 	if it.Data != nil {
 		if utf8.Valid(it.Data) {
 			out["text"] = string(it.Data)
@@ -157,6 +162,29 @@ func (s *Server) get(w http.ResponseWriter, r *http.Request, a *cheesedb.Agent) 
 		}
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// createScope creates a scope: {"path": "acme", "kind": "tenant"}, kind
+// plain, tenant or shared. Only without Cheesedb-Scope (need_root).
+func (s *Server) createScope(w http.ResponseWriter, r *http.Request, a *cheesedb.Agent) {
+	var in struct {
+		Path string `json:"path"`
+		Kind string `json:"kind"`
+	}
+	if !s.readJSON(w, r, &in) {
+		return
+	}
+	kinds := map[string]cheesedb.ScopeKind{"plain": cheesedb.ScopePlain, "tenant": cheesedb.ScopeTenant, "shared": cheesedb.ScopeShared}
+	k, ok := kinds[in.Kind]
+	if !ok {
+		s.writeErr(w, badRequest("kind must be plain, tenant or shared"))
+		return
+	}
+	if err := a.CreateScope(in.Path, k); err != nil {
+		s.writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"path": in.Path, "kind": in.Kind})
 }
 
 func kindName(k cheesedb.Kind) string {
