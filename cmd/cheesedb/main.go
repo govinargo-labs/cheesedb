@@ -125,6 +125,16 @@ Removing
                                               (needs the embedding model)
   cheesedb compact <agent>                    erase the text of every dead record
 
+Scopes (parts of one agent, e.g. one per customer)
+  cheesedb scope <agent> <path> plain|tenant|shared
+                                              create a scope; a tenant's items can only be
+                                              used inside it, a shared one's by anyone
+  cheesedb --scope <path> [--cite <path>]... <command> <agent> ...
+                                              any command, limited to that scope: writes go
+                                              there, and it sees only that scope, the scopes
+                                              below it and the cited ones (read only);
+                                              also for mcp: cheesedb --scope acme mcp bot
+
 Checking
   cheesedb verify <agent>                     check the whole log, print the head fingerprint
   cheesedb version                            print the version of this command
@@ -176,12 +186,56 @@ func setDirs() error {
 	return nil
 }
 
+// scopeFlag and citeFlags come from --scope and --cite. When set, every
+// command works on a handle limited to that scope (Agent.Scope), MCP
+// included: the model then sees only that part of the agent.
+var (
+	scopeFlag string
+	citeFlags []string
+)
+
+// takeScopeFlags removes "--scope <path>" and "--cite <path>" (each also
+// as --flag=path; --cite may repeat) from args, wherever they are, and
+// sets scopeFlag and citeFlags.
+func takeScopeFlags(args []string) ([]string, error) {
+	scopeFlag, citeFlags = "", nil
+	var rest []string
+	for i := 0; i < len(args); i++ {
+		name, val, hasVal := strings.Cut(args[i], "=")
+		if name != "--scope" && name != "--cite" {
+			rest = append(rest, args[i])
+			continue
+		}
+		if !hasVal {
+			if i+1 >= len(args) {
+				return nil, fmt.Errorf("%s needs a scope path, such as customers/acme", name)
+			}
+			i++
+			val = args[i]
+		}
+		if name == "--scope" {
+			scopeFlag = val
+		} else {
+			citeFlags = append(citeFlags, val)
+		}
+	}
+	return rest, nil
+}
+
 func run(args []string) error {
+	args, err := takeScopeFlags(args)
+	if err != nil {
+		return err
+	}
+	scoped := scopeFlag != "" || len(citeFlags) > 0
 	if len(args) == 0 || args[0] == "help" || args[0] == "-h" {
 		fmt.Print(usage)
 		return nil
 	}
 	cmd, args := args[0], args[1:]
+	if scoped && (cmd == "serve" || cmd == "demo" || cmd == "agent") {
+		return fmt.Errorf("%s does not take --scope or --cite", cmd)
+	}
 	need := func(n int) error {
 		if len(args) < n {
 			return fmt.Errorf("%s needs %d argument(s); see: cheesedb help", cmd, n)
@@ -271,7 +325,24 @@ func run(args []string) error {
 		if len(args) < 1 {
 			return errors.New(`find needs <agent> "<text>"`)
 		}
+		if scoped {
+			return errors.New("find reads the raw files of the whole agent; it cannot be limited to a scope")
+		}
 		return find(dataDir, name, args[0])
+	case "scope":
+		if len(args) < 2 {
+			return errors.New("scope needs <agent> <path> plain|tenant|shared")
+		}
+		kinds := map[string]cheesedb.ScopeKind{"plain": cheesedb.ScopePlain, "tenant": cheesedb.ScopeTenant, "shared": cheesedb.ScopeShared}
+		k, ok := kinds[args[1]]
+		if !ok {
+			return fmt.Errorf("scope kind %q: use plain, tenant or shared", args[1])
+		}
+		if err := a.CreateScope(args[0], k); err != nil {
+			return err
+		}
+		fmt.Printf("scope %q is %s\n", args[0], args[1])
+		return nil
 	case "recall":
 		if len(args) < 3 {
 			return errors.New("recall needs <agent> <id> fair|strict untrusted|erase")
@@ -350,6 +421,15 @@ func openAgent(dir, name string) (*cheesedb.Store, *cheesedb.Agent, error) {
 		s.Close()
 		return nil, nil, err
 	}
+	if scopeFlag != "" || len(citeFlags) > 0 {
+		h, err := a.Scope(scopeFlag, citeFlags...)
+		a.Close()
+		if err != nil {
+			s.Close()
+			return nil, nil, err
+		}
+		a = h
+	}
 	return s, a, nil
 }
 
@@ -406,7 +486,11 @@ func printItem(it cheesedb.Item) {
 	if it.Redacted {
 		text = "(text erased from disk)"
 	}
-	fmt.Printf("[%d] %s %s %s\n", it.ID, kind, state, text)
+	where := ""
+	if it.Scope != "" {
+		where = " in " + it.Scope
+	}
+	fmt.Printf("[%d] %s %s%s %s\n", it.ID, kind, state, where, text)
 }
 
 // show lists every lot and memory. The handle has no "count" method, but

@@ -1,0 +1,123 @@
+package main
+
+import (
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/govinargo-labs/cheesedb"
+)
+
+// cli runs one cheesedb command line in a temporary home (set by
+// withScopeHome), as a person would type it.
+func cli(t *testing.T, line ...string) error {
+	t.Helper()
+	return run(line)
+}
+
+func withScopeHome(t *testing.T) {
+	t.Helper()
+	t.Setenv("CHEESEDB_DIR", t.TempDir())
+	if err := setDirs(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { scopeFlag, citeFlags = "", nil })
+}
+
+// TestScopeCommandLine: --scope puts writes into a scope and limits what
+// a command sees; --cite adds read-only scopes; tenants cannot see or use
+// each other; find, which reads the raw files, refuses a scope.
+func TestScopeCommandLine(t *testing.T) {
+	withScopeHome(t)
+	for _, line := range [][]string{
+		{"agent", "create", "bot"},
+		{"scope", "bot", "acme", "tenant"},
+		{"scope", "bot", "globex", "tenant"},
+		{"scope", "bot", "policies", "shared"},
+		{"--scope", "policies", "lot", "bot", "doc", "refunds within 30 days"},                 // 4
+		{"--scope", "acme", "lot", "bot", "email", "acme: invoice 42 unpaid"},                  // 5
+		{"--scope=acme", "--cite=policies", "remember", "bot", "acme may get a refund", "5,4"}, // 6
+		{"--scope", "globex", "lot", "bot", "email", "globex: order 7 late"},                   // 7
+	} {
+		if err := cli(t, line...); err != nil {
+			t.Fatalf("%q: %v", line, err)
+		}
+	}
+
+	// Look at the result with the whole-agent handle.
+	scopeFlag, citeFlags = "", nil
+	s, a, err := openAgent(dataDir, "bot")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[cheesedb.ID]string{4: "policies", 5: "acme", 6: "acme", 7: "globex"} {
+		if it, err := a.Get(id); err != nil || it.Scope != want {
+			t.Errorf("Get(%d) = scope %q, %v; want %q", id, it.Scope, err, want)
+		}
+	}
+	a.Close()
+	s.Close()
+
+	refused := []struct {
+		line []string
+		want error
+	}{
+		{[]string{"--scope", "globex", "get", "bot", "5"}, cheesedb.ErrUnknownID},
+		{[]string{"--scope", "globex", "remember", "bot", "stolen", "5"}, cheesedb.ErrUnknownID},
+		{[]string{"--scope", "globex", "recall", "bot", "5", "fair", "erase"}, cheesedb.ErrUnknownID},
+		{[]string{"--scope", "acme", "remember", "bot", "no cite given", "4"}, cheesedb.ErrUnknownID},
+		{[]string{"--scope", "acme", "--cite", "policies", "recall", "bot", "4", "fair", "untrusted"}, cheesedb.ErrUnknownID},
+		{[]string{"--scope", "acme", "compact", "bot"}, cheesedb.ErrNeedRoot},
+		{[]string{"--scope", "acme", "scope", "bot", "acme/x", "plain"}, cheesedb.ErrNeedRoot},
+		{[]string{"--scope", "Acme", "get", "bot", "5"}, cheesedb.ErrBadArgument},
+	}
+	for _, r := range refused {
+		if err := cli(t, r.line...); !errors.Is(err, r.want) {
+			t.Errorf("%q: got %v, want %v", r.line, err, r.want)
+		}
+	}
+	for _, line := range [][]string{
+		{"--scope", "acme", "find", "bot", "invoice"},
+		{"--scope", "acme", "agent", "create", "x"},
+		{"--scope"},
+	} {
+		if err := cli(t, line...); err == nil {
+			t.Errorf("%q was accepted", line)
+		}
+	}
+}
+
+// TestScopeMCP: an MCP session started with --scope sees only that
+// scope: the model can neither read nor use another tenant's items, and
+// list_memories shows only its own.
+func TestScopeMCP(t *testing.T) {
+	withScopeHome(t)
+	for _, line := range [][]string{
+		{"agent", "create", "bot"},
+		{"scope", "bot", "acme", "tenant"},
+		{"scope", "bot", "globex", "tenant"},
+		{"--scope", "globex", "lot", "bot", "email", "globex secret"},  // 3
+		{"--scope", "globex", "remember", "bot", "globex owes 9", "3"}, // 4
+	} {
+		if err := cli(t, line...); err != nil {
+			t.Fatalf("%q: %v", line, err)
+		}
+	}
+	if _, err := takeScopeFlags([]string{"--scope", "acme"}); err != nil {
+		t.Fatal(err)
+	}
+	open := func() (*cheesedb.Store, *cheesedb.Agent, error) { return openAgent(dataDir, "bot") }
+	sess := startSession(t, host(open, nil))
+	if got := sess.tool("1", "add_lot", `{"source_type":"chat","text":"acme hello"}`); got != "lot 5" {
+		t.Fatalf("add_lot = %q", got)
+	}
+	if got := sess.tool("2", "list_memories", `{}`); strings.Contains(got, "globex") {
+		t.Errorf("list_memories shows globex: %q", got)
+	}
+	if got := sess.tool("3", "get", `{"id":4}`); strings.Contains(got, "globex owes") {
+		t.Errorf("get of globex's memory: %q", got)
+	}
+	if got := sess.tool("4", "remember", `{"text":"x","legs":[[3]]}`); strings.HasPrefix(got, "memory ") {
+		t.Errorf("remember from globex's lot was accepted: %q", got)
+	}
+}
