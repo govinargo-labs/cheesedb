@@ -18,11 +18,12 @@
 //	54     4    signerKeyID    reserved, 0 in v1
 //	58     64   signature      reserved, zeros in v1
 //	122    32   contentDigest  SHA-256(content)
-//	154    4    structLen      size of the structural section
+//	154    8    written        unix milliseconds, never lower than the record before
+//	162    4    structLen      size of the structural section
 //	--- structural section (kept by redaction) ---
-//	158    s    structure      legs, recall target, ...; meaning set per record type
+//	166    s    structure      legs, recall target, ...; meaning set per record type
 //	--- content section (removed by redaction) ---
-//	158+s  n    content        16-byte salt + data; empty means redacted
+//	166+s  n    content        16-byte salt + data; empty means redacted
 package record
 
 import (
@@ -37,10 +38,10 @@ import (
 const (
 	// Version is the format version written into every record. A future
 	// layout change bumps it, so old files still say how to read them.
-	Version = 1
+	Version = 2
 
 	PrefixSize = 8   // length + crc: what you must read before anything else
-	HeaderSize = 150 // fixed part of the body, before the structural section
+	HeaderSize = 158 // fixed part of the body, before the structural section
 	SaltSize   = 16
 
 	// MaxBodySize caps one record. Without a cap, a damaged length field
@@ -61,8 +62,9 @@ const (
 	offSignerKeyID = 54
 	offSignature   = 58
 	offDigest      = 122
-	offStructLen   = 154 // added last, so every earlier offset stayed put
-	offStructure   = 158 // = PrefixSize + HeaderSize
+	offWritten     = 154
+	offStructLen   = 162 // always the last header field
+	offStructure   = 166 // = PrefixSize + HeaderSize
 )
 
 // Type says what a record means.
@@ -77,9 +79,13 @@ const (
 	// to a vector index's own log, never to an agent's main log; the ledger
 	// refuses it there (see ARCHITECTURE.md section 9).
 	TypeVector Type = 4
+
+	// TypeScope names one level of a scope path, such as "acme" below
+	// "customers". Lots and memories point to their scope by its id.
+	TypeScope Type = 5
 )
 
-func (t Type) valid() bool { return t >= TypeLot && t <= TypeVector }
+func (t Type) valid() bool { return t >= TypeLot && t <= TypeScope }
 
 var (
 	// ErrTruncated means the bytes end before the record does. At the end of
@@ -125,6 +131,7 @@ type Record struct {
 	SignerKeyID   uint32
 	Signature     [64]byte
 	ContentDigest [32]byte
+	Written       int64  // unix milliseconds, set by the log when it appends
 	Structure     []byte // what replay needs; never redacted
 	Content       []byte // salt + data, or empty if redacted
 }
@@ -166,7 +173,8 @@ func (r *Record) Size() int {
 // record stores it as its prevHash.
 //
 // It covers, in on-disk order: version, type, id, prevHash, keyID,
-// signerKeyID, contentDigest, structLen and the structural section. So
+// signerKeyID, contentDigest, written, structLen and the structural
+// section. So
 // editing a memory's parents changes it, even though the crc can be
 // recomputed and the content digest never looks at the structure.
 //
@@ -175,13 +183,14 @@ func (r *Record) Size() int {
 // signs this hash, and a signature cannot sign itself.
 func (r *Record) ChainHash() [32]byte {
 	le := binary.LittleEndian
-	b := make([]byte, 0, 86+len(r.Structure))
+	b := make([]byte, 0, 94+len(r.Structure))
 	b = append(b, r.Version, byte(r.Type))
 	b = le.AppendUint64(b, r.ID)
 	b = append(b, r.PrevHash[:]...)
 	b = le.AppendUint32(b, r.KeyID)
 	b = le.AppendUint32(b, r.SignerKeyID)
 	b = append(b, r.ContentDigest[:]...)
+	b = le.AppendUint64(b, uint64(r.Written))
 	// The length goes in before the bytes, so ("ab" + "c") and ("a" + "bc")
 	// can never hash the same way.
 	b = le.AppendUint32(b, uint32(len(r.Structure)))
@@ -211,6 +220,9 @@ func (r *Record) check() error {
 	}
 	if !r.Type.valid() {
 		return fmt.Errorf("%w: type %d", ErrInvalid, r.Type)
+	}
+	if r.Written < 0 {
+		return fmt.Errorf("%w: written %d is before 1970", ErrInvalid, r.Written)
 	}
 	if body := r.Size() - PrefixSize; body > MaxBodySize {
 		return fmt.Errorf("%w: body of %d bytes, max %d", ErrTooLarge, body, MaxBodySize)
@@ -246,6 +258,7 @@ func Encode(r *Record) ([]byte, error) {
 	le.PutUint32(buf[offSignerKeyID:], r.SignerKeyID)
 	copy(buf[offSignature:], r.Signature[:])
 	copy(buf[offDigest:], r.ContentDigest[:])
+	le.PutUint64(buf[offWritten:], uint64(r.Written))
 	le.PutUint32(buf[offStructLen:], uint32(len(r.Structure)))
 	copy(buf[offStructure:], r.Structure)
 	copy(buf[offContent:], r.Content)
@@ -313,6 +326,7 @@ func Decode(b []byte) (*Record, int, error) {
 		ID:          le.Uint64(rec[offID:]),
 		KeyID:       le.Uint32(rec[offKeyID:]),
 		SignerKeyID: le.Uint32(rec[offSignerKeyID:]),
+		Written:     int64(le.Uint64(rec[offWritten:])),
 		// Copy rather than slice, so the record does not keep the caller's
 		// (possibly large) read buffer alive. Empty sections become nil.
 		Structure: append([]byte(nil), rec[offStructure:offContent]...),

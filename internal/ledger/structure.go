@@ -4,7 +4,9 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
+	"strings"
 	"unicode/utf8"
 )
 
@@ -12,8 +14,12 @@ import (
 // that redaction never removes, because replay needs it to rebuild the
 // family tree. All integers are uvarints (small numbers take 1 byte).
 //
-//	LOT     source type text (1-255 bytes, UTF-8)
-//	MEMORY  legCount, then per leg: parentCount, parent ids (sorted)
+//	LOT     place, then the source type text (1-255 bytes, UTF-8)
+//	MEMORY  place, then legCount, then per leg: parentCount, parent ids (sorted)
+//	        place = scope (id of a SCOPE record, 0 = root), then
+//	        expires (unix seconds, 0 = never)
+//	SCOPE   parent (id of a SCOPE record, 0 = root), kind (1 byte);
+//	        its name is the record's content, so it can be erased
 //	RECALL  target id, mode (1 byte), reason (1 byte)
 //	VECTOR  target id: the lot or memory in the main log it describes,
 //	        then 8 bytes: the start of that record's chain hash
@@ -35,14 +41,49 @@ func checkSourceType(s string) error {
 	return nil
 }
 
-func encodeLot(sourceType string) []byte { return []byte(sourceType) }
+// place is where a lot or memory lives and how long: its scope and its
+// expiry. It is in the structural section, so it outlives an erase and
+// the chain hash covers it.
+type place struct {
+	scope   ID     // the SCOPE record, 0 for the root scope
+	expires uint32 // unix seconds, 0 = never (uint32 lasts until 2106)
+}
 
-func decodeLot(b []byte) (string, error) {
-	s := string(b)
-	if err := checkSourceType(s); err != nil {
-		return "", fmt.Errorf("%w: %v", errMalformed, err)
+func appendPlace(b []byte, p place) []byte {
+	b = binary.AppendUvarint(b, uint64(p.scope))
+	return binary.AppendUvarint(b, uint64(p.expires))
+}
+
+// place reads a place and checks what the bytes alone can prove: the
+// scope is an earlier record. That it is a SCOPE is the state's job.
+func (d *decoder) place(self ID) place {
+	p := place{scope: ID(d.uvarint())}
+	exp := d.uvarint()
+	if d.err == nil && p.scope >= self {
+		d.err = fmt.Errorf("%w: record %d is in scope %d, which is not before it", errMalformed, self, p.scope)
 	}
-	return s, nil
+	if d.err == nil && exp > math.MaxUint32 {
+		d.err = fmt.Errorf("%w: expiry %d is past 2106", errMalformed, exp)
+	}
+	p.expires = uint32(exp)
+	return p
+}
+
+func encodeLot(p place, sourceType string) []byte {
+	return append(appendPlace(nil, p), sourceType...)
+}
+
+func decodeLot(b []byte, self ID) (place, string, error) {
+	d := decoder{b: b}
+	p := d.place(self)
+	if d.err != nil {
+		return place{}, "", d.err
+	}
+	s := string(d.b)
+	if err := checkSourceType(s); err != nil {
+		return place{}, "", fmt.Errorf("%w: %v", errMalformed, err)
+	}
+	return p, s, nil
 }
 
 // canonicalLegs checks the caller's legs and returns a copy with each leg's
@@ -95,9 +136,15 @@ func (s legSet) add(leg Leg, i int) (int, bool) {
 	return 0, false
 }
 
-// encodeMemory writes legs that canonicalLegs has already checked.
-func encodeMemory(legs []Leg) []byte {
-	b := binary.AppendUvarint(nil, uint64(len(legs)))
+// encodeMemory writes a memory's place and the legs canonicalLegs has
+// already checked.
+func encodeMemory(p place, legs []Leg) []byte {
+	return encodeLegs(appendPlace(nil, p), legs)
+}
+
+// encodeLegs appends legs alone; a snapshot stores them the same way.
+func encodeLegs(b []byte, legs []Leg) []byte {
+	b = binary.AppendUvarint(b, uint64(len(legs)))
 	for _, leg := range legs {
 		b = binary.AppendUvarint(b, uint64(len(leg)))
 		for _, p := range leg {
@@ -107,11 +154,19 @@ func encodeMemory(legs []Leg) []byte {
 	return b
 }
 
-// decodeMemory reads the legs of memory self. Besides the shape, it checks
-// what the bytes alone can prove: every parent is a real id below self.
-// Whether those parents exist and are alive is the state's job.
-func decodeMemory(b []byte, self ID) ([]Leg, error) {
+// decodeMemory reads the place and legs of memory self. Besides the
+// shape, it checks what the bytes alone can prove: every parent is a real
+// id below self. Whether those parents exist and are alive is the state's
+// job.
+func decodeMemory(b []byte, self ID) (place, []Leg, error) {
 	d := decoder{b: b}
+	p := d.place(self)
+	legs, err := d.legs(self)
+	return p, legs, err
+}
+
+// legs reads legs encoded by appendLegs, up to the end of d.
+func (d *decoder) legs(self ID) ([]Leg, error) {
 	nLegs := d.count()
 	if d.err == nil && nLegs == 0 {
 		return nil, fmt.Errorf("%w: memory with no legs", errMalformed)
@@ -148,6 +203,83 @@ func decodeMemory(b []byte, self ID) ([]Leg, error) {
 		return nil, err
 	}
 	return legs, nil
+}
+
+// ScopeKind says how a scope may be linked to (ARCHITECTURE.md section
+// 10). It is fixed when the scope is created.
+type ScopeKind uint8
+
+const (
+	Plain  ScopeKind = 1 // links freely with other plain scopes
+	Tenant ScopeKind = 2 // nothing outside it may depend on what is inside it
+	Shared ScopeKind = 3 // anyone may depend on it; it depends only on shared scopes
+)
+
+func (k ScopeKind) valid() bool { return k >= Plain && k <= Shared }
+
+// Scope paths: segments separated by "/", root is "". The rules are
+// strict on purpose: relaxing them later never breaks a stored log,
+// tightening them would.
+const (
+	maxScopeName  = 64
+	maxScopeDepth = 8
+	maxScopePath  = 255
+)
+
+// checkScopeName checks one segment: 1-64 bytes of a-z, 0-9, ".", "_"
+// and "-", and not "." or "..". Lowercase only, so "Acme" and "acme"
+// can never become two scopes.
+func checkScopeName(name string) error {
+	if len(name) == 0 || len(name) > maxScopeName || name == "." || name == ".." {
+		return fmt.Errorf("%w: scope name %q must be 1-%d characters and not \".\" or \"..\"", ErrBadArgument, name, maxScopeName)
+	}
+	for _, c := range []byte(name) {
+		if !('a' <= c && c <= 'z' || '0' <= c && c <= '9' || c == '.' || c == '_' || c == '-') {
+			return fmt.Errorf("%w: scope name %q may only hold a-z, 0-9, \".\", \"_\" and \"-\"", ErrBadArgument, name)
+		}
+	}
+	return nil
+}
+
+// splitScope checks a scope path and returns its segments; the root
+// scope "" has none.
+func splitScope(path string) ([]string, error) {
+	if path == "" {
+		return nil, nil
+	}
+	if len(path) > maxScopePath {
+		return nil, fmt.Errorf("%w: scope path is %d bytes, max %d", ErrBadArgument, len(path), maxScopePath)
+	}
+	names := strings.Split(path, "/")
+	if len(names) > maxScopeDepth {
+		return nil, fmt.Errorf("%w: scope path has %d levels, max %d", ErrBadArgument, len(names), maxScopeDepth)
+	}
+	for _, n := range names {
+		if err := checkScopeName(n); err != nil {
+			return nil, err
+		}
+	}
+	return names, nil
+}
+
+func encodeScope(parent ID, k ScopeKind) []byte {
+	return append(binary.AppendUvarint(nil, uint64(parent)), byte(k))
+}
+
+func decodeScope(b []byte, self ID) (ID, ScopeKind, error) {
+	d := decoder{b: b}
+	parent := ID(d.uvarint())
+	k := ScopeKind(d.byte())
+	if err := d.finish(); err != nil {
+		return 0, 0, err
+	}
+	if parent >= self {
+		return 0, 0, fmt.Errorf("%w: scope %d has parent %d, which is not before it", errMalformed, self, parent)
+	}
+	if !k.valid() {
+		return 0, 0, fmt.Errorf("%w: scope %d has kind %d", errMalformed, self, k)
+	}
+	return parent, k, nil
 }
 
 func encodeRecall(target ID, m Mode, r Reason) []byte {
@@ -215,12 +347,24 @@ func (d *decoder) uvarint() uint64 {
 		return 0
 	}
 	v, n := binary.Uvarint(d.b)
-	if n <= 0 {
+	// binary.Uvarint also accepts longer encodings of a number (padded with
+	// 0x80 bytes); refusing them keeps one valid encoding per structure.
+	if n <= 0 || n != uvarintLen(v) {
 		d.err = fmt.Errorf("%w: bad uvarint", errMalformed)
 		return 0
 	}
 	d.b = d.b[n:]
 	return v
+}
+
+// uvarintLen is how many bytes binary.AppendUvarint uses for v.
+func uvarintLen(v uint64) int {
+	n := 1
+	for v >= 0x80 {
+		v >>= 7
+		n++
+	}
+	return n
 }
 
 // count reads a number of items that follow. Each item takes at least one

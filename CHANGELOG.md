@@ -4,6 +4,11 @@ cheesedb follows [semantic versioning](https://semver.org). Until v1.0.0, the AP
 
 ## Unreleased
 
+- **New on-disk format (record format 2), not compatible with earlier versions.** Stores written by earlier versions cannot be opened, and earlier versions must not open stores written by this one. Before 1.0 there is no migration.
+  - Every record carries the time it was written (`written`, unix milliseconds, covered by the hash chain; it never goes down along the log, and a log where it does is refused).
+  - Groundwork for scopes: a new SCOPE record, and every lot and memory records its scope and expiry. Scopes are not usable through the public API yet.
+  - A record that is complete (its checksum matches) but cannot be read is now refused with `ErrCorrupt`, never cut off as if a crash had left it half-written.
+
 - **Opening a large agent is about 8x faster: snapshots.** `Close` saves the agent's state in `state.snap` once 1,000 records are newer than the last snapshot, and opening loads it and replays only the records after it. At 1M memories, opening takes 90 ms instead of 728 ms ([BENCHMARKS.md](BENCHMARKS.md)). Every `cheesedb` command and MCP tool call opens the store again, so each pays less.
   - The log stays the truth. A snapshot that is damaged, from another agent, or older or newer than the log is thrown away, and the whole log is replayed as before. `Erase` and `Compact` delete the snapshot before they rewrite anything.
   - It holds no text: ids, flags and legs only.

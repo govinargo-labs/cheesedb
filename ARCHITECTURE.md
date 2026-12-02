@@ -386,7 +386,7 @@ and what was replayed or cut)
 - If creating the next segment fails, the log is broken until reopened, the same rule as a failed write (section 6).
 - On Windows, every directory fsync is skipped: `os.File.Sync` on a directory returns "Access is denied", so `syncDir` is a no-op there (README Limits). That covers the directory entries for new segments, renames and seal files. NTFS journals metadata, but those entries are not guaranteed on disk when the call returns.
 - Records are never edited in place. The only rewrite is redaction (section 7), and it rewrites a single segment.
-- Record types: `1 = LOT`, `2 = MEMORY`, `3 = RECALL`, and `4 = VECTOR`, which appears only in vector index logs (section 9).
+- Record types: `1 = LOT`, `2 = MEMORY`, `3 = RECALL`, `5 = SCOPE` (section 10), and `4 = VECTOR`, which appears only in vector index logs (section 9).
 - IDs are 1, 2, 3, ... per agent and assigned by the log, never by a caller. A record's parents always have smaller IDs, so ID order is a topological order.
 
 Why segments (real-world term: a **segmented log**, as in Kafka or etcd's WAL):
@@ -517,16 +517,18 @@ How to read it:
 
 Replaying 1M records took 0.76 s, paid on every `cheesedb` command and MCP tool call, since each opens the store again. A snapshot cuts that to about 0.1 s (`BENCHMARKS.md`).
 
-**What it holds.** No content: only ids, kinds, flags and legs, so erased text never ends up in it.
+**What it holds.** No content: only ids, kinds, flags, scopes, expiries and legs, so erased text never ends up in it. Not even scope names, which are content: they are read back from their SCOPE records on load (section 10).
 
 ```
 magic        8 bytes, "cdbsnap\0"
-version      1 byte, currently 1
+version      1 byte, currently 2
 position     records covered; chain hash of the last one; per covered segment:
              its size, its record count, the chain hash of its last record,
              and the gaps between its record offsets (the offset table)
 nodes        per node: kind and flags (dead, content erased) in one byte;
-             for a memory, its legs encoded as in a MEMORY record
+             for a lot or memory, its scope (SCOPE record id) and effective
+             expiry; for a memory, then its legs encoded as in a MEMORY
+             record; for a scope, its parent and kind
 erase        the erase targets (ids recalled with Erase)
 crc          CRC-32C over everything before it
 ```
@@ -540,7 +542,7 @@ Children and leg counters are not stored. Load rebuilds them from the legs and t
 **Erase and Compact delete it first.** A redaction rewrites segments and moves records, and the snapshot says which records still have their content. So `state.snap` is deleted (and the folder fsynced) before the first segment is rewritten. A crash in between leaves no snapshot, and the next Open replays everything and finishes the erase. `Close` then writes a fresh one.
 
 **How Open checks it** (`logfile.OpenAt`). Before anything is used:
-- the file: magic, version, crc, and a state that replay could have built (every parent a lot or memory, no live memory without a live leg, every erase target dead);
+- the file: magic, version, crc, and a state that replay could have built (every parent a lot or memory, no live memory without a live leg, every erase target dead, every link allowed between its scopes, no expiry later than the legs allow);
 - each covered segment: exactly the saved size (the last one may have grown since), its seal (for all but the last), and two records read and checked (crc, digest, id, chain hash): the first must link to the previous segment's last hash, the last must have the saved chain hash and end exactly at the saved size.
 
 Then only the records after the snapshot are replayed, and the chain check runs on unbroken from the saved hash. A torn tail after the snapshot is cut, as in a full replay.
@@ -558,7 +560,7 @@ A record is an 8-byte prefix (`length`, `crc`) followed by a body. The body has 
 | Part | Holds | On redaction |
 |---|---|---|
 | Fixed header | version, type, id, hashes, reserved fields | kept |
-| Structural section | what replay needs to rebuild state: a MEMORY's legs, a RECALL's target, mode and reason, a LOT's source type | kept |
+| Structural section | what replay needs to rebuild state: a MEMORY's legs, a RECALL's target, mode and reason, a LOT's source type, the scope and expiry of a LOT or MEMORY, a SCOPE's parent and kind | kept |
 | Content section | 16-byte random salt, then the data (what the lot or memory says) | removed |
 
 Splitting structure from content means erasing what a memory *says* never erases *where it came from*. After redaction, replay can still rebuild the family tree, and Strict recall can still walk ancestry through a redacted memory.
@@ -569,37 +571,45 @@ All integers little-endian (least significant byte first).
 offset  size  field
 0       4     length         bytes in the body (everything after crc)
 4       4     crc32          CRC-32C over length + body
---- body part 1: fixed header, always 150 bytes ---
-8       1     version        format version, currently 1
-9       1     type           1=LOT 2=MEMORY 3=RECALL 4=VECTOR (index logs only)
+--- body part 1: fixed header, always 158 bytes ---
+8       1     version        format version, currently 2
+9       1     type           1=LOT 2=MEMORY 3=RECALL 4=VECTOR (index logs only) 5=SCOPE
 10      8     id             monotonic uint64
 18      32    prevHash       chain hash of the previous record (zeros for record 1)
 50      4     keyID          reserved for encryption, 0 in v1
 54      4     signerKeyID    reserved for signing, 0 in v1
 58      64    signature      reserved for Ed25519, zeros in v1
 122     32    contentDigest  SHA-256(content section)
-154     4     structLen      size of the structural section in bytes
+154     8     written        when the record was written, unix milliseconds
+162     4     structLen      size of the structural section in bytes
 --- body part 2: structural section (kept forever) ---
-158     s     structure      encoding per record type
+166     s     structure      encoding per record type
 --- body part 3: content section (removed by redaction) ---
-158+s   n     content        16-byte random salt, then the data
+166+s   n     content        16-byte random salt, then the data
 ```
 
-- `content size = length - 150 - structLen`.
+- `content size = length - 158 - structLen`.
+- **`written`** is stamped by the committer, once per batch: `max(clock, written of the record before)`. It therefore never goes down along the log, and replay and `Verify` refuse a log where it does. Replay reads it from the record, never from the clock, so replay stays deterministic. Because time grows with id, a time range is an id range.
 - Maximum body size: **1 MiB**. A larger length field is treated as damage.
-- Per-record overhead: 158 bytes plus the 16-byte salt. 72 of those bytes are reserved fields, kept so v2 needs no format change.
-- `structLen` sits at the END of the header, so adding it moved no earlier offset.
+- Per-record overhead: 166 bytes plus the 16-byte salt. 72 of those bytes are reserved fields (encryption and signing).
+- `structLen` is always the last header field.
 - The record package stores the structural section as opaque bytes. `internal/ledger` gives them meaning, with every integer a uvarint (variable length: small numbers take 1 byte):
 
 ```
-LOT     source type text (1-255 bytes, UTF-8)
-MEMORY  legCount, then per leg: parentCount, parent ids (sorted ascending)
+LOT     scope, expires, then the source type text (1-255 bytes, UTF-8)
+MEMORY  scope, expires, then legCount, then per leg: parentCount, parent ids (sorted ascending)
 RECALL  target id, mode (1 = Fair, 2 = Strict), reason (1 = untrusted, 2 = erase)
+SCOPE   parent (id of a SCOPE record, 0 = root), kind (1 byte: 1 plain, 2 tenant, 3 shared)
+        content: the scope's name, e.g. "acme" (so an erase can remove it)
+
+scope    id of the SCOPE record the lot or memory is in, 0 = the root scope
+expires  unix seconds, 0 = never
 ```
 
 - Parent ids are absolute, not deltas: a record's own id is assigned by the committer after encoding.
 - Each leg's parents are sorted, so each leg set has exactly one encoding.
-- Decoding refuses anything the encoder never writes: trailing bytes, zero legs, an empty leg, unsorted or repeated parents, a parent id of 0 or not below the record's own id, identical legs, and counts larger than the bytes left.
+- Decoding refuses anything the encoder never writes: trailing bytes, zero legs, an empty leg, unsorted or repeated parents, a parent id of 0 or not below the record's own id, identical legs, counts larger than the bytes left, a scope not below the record's own id, an expiry past 2106 and an unknown scope kind.
+- **A record whose crc matches but which cannot be read** (an unknown version or type, say from a newer cheesedb) is `ErrCorrupt`, never a torn tail: a crash cannot leave a record with a matching crc, so cutting it would delete good records.
 
 ### What each protection is for
 
@@ -619,7 +629,7 @@ RECALL  target id, mode (1 = Fair, 2 = Strict), reason (1 = untrusted, 2 = erase
 
 ### Chain hash
 
-Each record's **chain hash** (`Record.ChainHash()`, its "fingerprint") is SHA-256 over these fields, concatenated in on-disk order and encoded as on disk: version, type, id, prevHash, keyID, signerKeyID, contentDigest, structLen and the structural section.
+Each record's **chain hash** (`Record.ChainHash()`, its "fingerprint") is SHA-256 over these fields, concatenated in on-disk order and encoded as on disk: version, type, id, prevHash, keyID, signerKeyID, contentDigest, written, structLen and the structural section. So a record's time, scope and expiry cannot be changed without breaking the chain.
 
 - **Writing:** the committer puts the previous record's chain hash into each record's `prevHash` (zeros for record 1). Each record is therefore locked to everything before it.
 - **`Open`:** replay recomputes every chain hash and compares it with the next record's `prevHash`. A mismatch is `ErrCorrupt`, never a torn tail, because a crash cannot produce a valid record with a wrong link. The cost is about 25% slower startup (`BENCHMARKS.md`). With a snapshot, this runs only for the records after it, starting from the saved hash; older records get the checks in "Snapshots" (section 3) and are re-hashed by `Verify`.
@@ -641,10 +651,10 @@ It does NOT cover length, crc, content or signature:
 By id: look up `(segment, offset)` in the offset table, then read from that segment file at that offset (`pread`, Go's `ReadAt`).
 
 1. Read 8 bytes: `length` and `crc`.
-2. Check the length is possible (150 to 1 MiB).
+2. Check the length is possible (158 to 1 MiB).
 3. Read `length` more bytes.
 4. Recompute the crc over length + body and compare.
-5. Check the fields mean something valid: known version and type, `structLen` fits inside the body, content empty or at least 16 bytes, digest matches.
+5. Check the fields mean something valid: known version and type, `written` not negative, `structLen` fits inside the body, content empty or at least 16 bytes, digest matches.
 
 ## 6. Crashes and corruption
 
@@ -661,6 +671,8 @@ Before an fsync completes, the disk may save a write's blocks in any order. So a
 | An empty segment that is not the last | rollover only happens when the active segment holds records | `ErrCorrupt` |
 | An empty last segment | a crash right after a rollover | fine; the next record goes there |
 | A valid record whose `prevHash` does not match the chain | an edited, removed, inserted or reordered record | `ErrCorrupt` |
+| A record whose crc matches but that cannot be read (unknown version or type, impossible fields), anywhere | written whole, so not a crash: a newer format, a bug or a forgery | `ErrCorrupt`, files left untouched (never cut as a torn tail) |
+| A valid record written before the one ahead of it (`written` goes down) | reordered or forged records | `ErrCorrupt` |
 | A sealed segment with no seal, a damaged seal, or one that does not match | lost or edited file | `ErrCorrupt` |
 | A seal with no segment | the segment was deleted | `ErrCorrupt` |
 | The last segment already has a seal | a crash after sealing, before the next segment was created | fine; `Open` creates the next segment (`Report.ResumedRollover`) |
@@ -866,3 +878,35 @@ Back up the whole agent folder, index folders included, in one go.
 - The first use of an index replays its whole log, and reads each vector's target record from the main log to check its tag.
 - Exact search compares the query with every vector's bytes, then reads a few exact vectors from disk: its time grows with the number of vectors.
 - An erase rewrites every index segment that holds an erased vector, as well as the main-log segments.
+
+## 10. Scopes
+
+A scope is a path such as `customers/acme/billing`. Every lot and memory is in one scope, chosen when it is written and never changed; the root scope is `""`. Scopes are optional: an agent that never names one keeps everything in the root. Not built yet: handles limited to a scope (filtered reads, search and recall), and processing of expired items.
+
+### On disk
+
+- Each level of a path is a **SCOPE record** in the agent's main log: its parent and kind in the structural section, its name in the content section. A tenant's name can therefore be erased like any content; the tree stays.
+- Lots and memories point to their scope by the SCOPE record's id, in their structural section, together with their expiry.
+- A write into a path that does not exist yet adds the missing SCOPE records (as plain scopes) in the same batch, so they land together. Their ids are known in advance because only holders of the ledger's write lock append to the main log.
+- No new files: scopes live in the same segments as everything else.
+
+### Kinds and links ("option b")
+
+| A memory in... | may have parents in... |
+|---|---|
+| a tenant T (or below it) | T or below it, and shared scopes |
+| a shared scope | shared scopes only |
+| a plain scope (no tenant or shared scope above it) | plain and shared scopes |
+
+- A **tenant** is a sink: nothing outside it may depend on what is inside it, not even the root. So recalling, erasing or expiring anything in a tenant never reaches outside it.
+- A **shared** scope can be depended on by anyone; recalling a shared source reaches every tenant that used it, as intended.
+- No tenant or shared scope inside another one. A scope's kind is set when it is created (`CreateScope`) and never changes.
+- The check runs in `Remember` (`ErrScopeLink`) and again on replay and snapshot load, so a forged log or snapshot is refused.
+- The rules start strict on purpose: relaxing them later never invalidates a stored log, tightening them would.
+
+### In memory
+
+- One table, `state.scopes`, keyed by the SCOPE record's id (its parent, kind, tenant and name), plus `state.names` to find a scope from a path. A lot or memory keeps the SCOPE record's id in `node.scope` (4 bytes), so disk and memory use the same number. `node.scope` and `node.expires` (4 bytes, the effective expiry) fit in padding the node already had, so a node is still 64 bytes. A scope created after record 4,294,967,295 is refused; that is far beyond the size an agent is built for.
+- **Effective expiry**: a memory lives no longer than its sources. `expires = min(own, max over legs of (min over the leg's parents))`, with 0 meaning never; the same rule as a Fair recall. Parents never change their expiry, so it is computed once, at write and at replay.
+- The snapshot stores each node's scope and effective expiry and each scope's parent and kind, but **no scope names**: they are content, and are read back from their SCOPE records when the snapshot is loaded.
+

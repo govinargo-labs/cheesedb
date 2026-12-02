@@ -28,6 +28,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/govinargo-labs/cheesedb/internal/record"
 )
@@ -148,6 +149,7 @@ type Log struct {
 	size        int64    // end of the active segment: where the next batch goes
 	nextID      uint64   // id the next record gets
 	lastHash    [32]byte // chain hash of the newest record; the next prevHash
+	lastWritten int64    // written time of the newest record; the next is never lower
 	activeFirst uint64   // id of the active segment's first record (for its seal)
 	broken      error    // set after a failed write, fsync or rollover
 
@@ -456,6 +458,13 @@ func (l *Log) replaySegment(n int, sealed bool, start int64, fn func(*record.Rec
 			if !isDamage(err) {
 				return err // the OS failed to read: never cut data because of that
 			}
+			if !isTorn(err) {
+				// The crc matched, so these bytes are exactly what some
+				// writer wrote: not a crash, but a record this version
+				// cannot accept (an unknown version or type, say, from a
+				// newer cheesedb). Cutting it would delete good records.
+				return fmt.Errorf("%w: segment %d: record at offset %d cannot be read: %v", ErrCorrupt, n, off, err)
+			}
 			if sealed {
 				// Every batch in a sealed segment was fsynced before it was
 				// sealed, so no crash can have left it half-written. Damage
@@ -490,7 +499,15 @@ func (l *Log) replaySegment(n int, sealed bool, start int64, fn func(*record.Rec
 			return fmt.Errorf("%w: record %d (segment %d offset %d) does not link to record %d: the log was edited",
 				ErrCorrupt, rec.ID, n, off, rec.ID-1)
 		}
+		// Written times never go down along the log (commit stamps each
+		// batch with at least the time before it), so a lower one means
+		// records were reordered or forged.
+		if rec.Written < l.lastWritten {
+			return fmt.Errorf("%w: record %d was written at %d, before record %d (%d)",
+				ErrCorrupt, rec.ID, rec.Written, rec.ID-1, l.lastWritten)
+		}
 		l.lastHash = rec.ChainHash()
+		l.lastWritten = rec.Written
 		if fn != nil {
 			if err := fn(rec); err != nil {
 				return err
@@ -533,6 +550,18 @@ func endedEarly(err error) error {
 		return record.ErrTruncated
 	}
 	return err
+}
+
+// isTorn reports whether err can be what a crash leaves behind: a record
+// cut short, or one whose bytes do not match their crc. A record whose crc
+// matches was written whole, so any other error is not a crash.
+func isTorn(err error) bool {
+	for _, e := range []error{record.ErrTruncated, record.ErrBadLength, record.ErrChecksum} {
+		if errors.Is(err, e) {
+			return true
+		}
+	}
+	return false
 }
 
 // isDamage reports whether err means "these bytes are not a valid record",
@@ -605,6 +634,9 @@ func (l *Log) AppendBatch(entries []Entry) (uint64, error) {
 	res := <-req.reply
 	return res.first, res.err
 }
+
+// now is the clock commit stamps records with; tests replace it.
+var now = time.Now
 
 // commitLoop is the committer goroutine: the only code that writes segments.
 func (l *Log) commitLoop() {
@@ -686,6 +718,9 @@ func (l *Log) commit(batch []*request, size int) {
 	firsts := make([]uint64, len(batch))
 	id := l.nextID
 	hash := l.lastHash
+	// One time for the whole batch, and never lower than the record
+	// before: a clock that steps back must not make times go down.
+	written := max(now().UnixMilli(), l.lastWritten)
 	for i, req := range batch {
 		firsts[i] = id
 		for _, r := range req.recs {
@@ -694,6 +729,7 @@ func (l *Log) commit(batch []*request, size int) {
 			// link) becomes the next record's prevHash.
 			r.ID = id
 			r.PrevHash = hash
+			r.Written = written
 			hash = r.ChainHash()
 			id++
 			enc, err := record.Encode(r)
@@ -727,6 +763,7 @@ func (l *Log) commit(batch []*request, size int) {
 	l.size += int64(len(buf))
 	l.nextID = id
 	l.lastHash = hash
+	l.lastWritten = written
 	l.mu.Lock()
 	l.offsets = append(l.offsets, offs...)
 	l.mu.Unlock()
@@ -846,6 +883,7 @@ func (l *Log) verify(head *[32]byte) error {
 
 	var id uint64
 	var hash [32]byte
+	var written int64
 	var buf []byte
 	for i := range nsegs {
 		n := i + 1
@@ -883,7 +921,10 @@ func (l *Log) verify(head *[32]byte) error {
 			if rec.PrevHash != hash {
 				return fmt.Errorf("%w: record %d does not link to record %d: the log was edited", ErrCorrupt, id, id-1)
 			}
-			hash = rec.ChainHash()
+			if rec.Written < written {
+				return fmt.Errorf("%w: record %d was written before record %d", ErrCorrupt, id, id-1)
+			}
+			hash, written = rec.ChainHash(), rec.Written
 			off += int64(len(buf))
 		}
 		if sealed {

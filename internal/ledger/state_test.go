@@ -21,7 +21,7 @@ func (m *sim) next() ID { return ID(len(m.s.nodes)) + 1 }
 func (m *sim) lot() ID {
 	m.t.Helper()
 	id := m.next()
-	if err := m.s.addLot(id); err != nil {
+	if err := m.s.addLot(id, place{}); err != nil {
 		m.t.Fatal(err)
 	}
 	return id
@@ -37,7 +37,7 @@ func (m *sim) mem(legs ...Leg) ID {
 		m.t.Fatal(err)
 	}
 	id := m.next()
-	if err := m.s.addMemory(id, legs); err != nil {
+	if err := m.s.addMemory(id, place{}, legs); err != nil {
 		m.t.Fatal(err)
 	}
 	return id

@@ -17,7 +17,7 @@ import (
 // tests can fill one with a few big records.
 var small = Options{SegmentSize: MinSegmentSize}
 
-// big returns ~400 KB of data. Each record is then 400,174 bytes, so a
+// big returns ~400 KB of data. Each record is then 400,182 bytes, so a
 // small segment holds two and the third starts a new segment.
 func big(tag string) string {
 	return tag + strings.Repeat("x", 400_000-len(tag))
@@ -100,6 +100,7 @@ func encode(t *testing.T, id uint64, prev [32]byte, data string) []byte {
 	if err != nil {
 		t.Fatal(err)
 	}
+	r.Written = now().UnixMilli() // as commit would: not before the records already written
 	b, err := record.Encode(r)
 	if err != nil {
 		t.Fatal(err)
@@ -219,7 +220,7 @@ func TestRolloverAndReopen(t *testing.T) {
 	data := []string{big("r1"), big("r2"), big("r3"), big("r4"), big("r5")}
 	offs := writeLog(t, dir, small, data...)
 
-	want := []pos{{1, 0}, {1, 400_174}, {2, 0}, {2, 400_174}, {3, 0}}
+	want := []pos{{1, 0}, {1, 400_182}, {2, 0}, {2, 400_182}, {3, 0}}
 	for i, p := range offs {
 		if p != want[i] {
 			t.Errorf("record %d at %+v, want %+v", i+1, p, want[i])
@@ -251,8 +252,8 @@ func TestRolloverAndReopen(t *testing.T) {
 	}
 
 	// After a reopen, appends continue in the last segment while it has room.
-	if id := mustAppend(t, l, big("r6")); id != 6 || l.offsets[5] != (pos{3, 400_174}) {
-		t.Fatalf("Append after reopen = id %d at %+v, want id 6 at {3 400174}", id, l.offsets[5])
+	if id := mustAppend(t, l, big("r6")); id != 6 || l.offsets[5] != (pos{3, 400_182}) {
+		t.Fatalf("Append after reopen = id %d at %+v, want id 6 at {3 400182}", id, l.offsets[5])
 	}
 }
 
@@ -269,10 +270,10 @@ func TestBatchNeverSpansSegments(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if first != 2 || l.offsets[1] != (pos{2, 0}) || l.offsets[2] != (pos{2, 400_174}) {
+	if first != 2 || l.offsets[1] != (pos{2, 0}) || l.offsets[2] != (pos{2, 400_182}) {
 		t.Fatalf("batch landed at %+v, %+v; want both in segment 2", l.offsets[1], l.offsets[2])
 	}
-	if size := fileSize(t, segPath(dir, 1)); size != 400_174 {
+	if size := fileSize(t, segPath(dir, 1)); size != 400_182 {
 		t.Fatalf("segment 1 is %d bytes; it should hold only record 1", size)
 	}
 }
@@ -320,7 +321,7 @@ func TestTornTailInActiveSegment(t *testing.T) {
 	if rep.Records != 4 || rep.DroppedBytes != int64(len(seg3)/2) {
 		t.Fatalf("report %+v, want 4 records and %d dropped", rep, len(seg3)/2)
 	}
-	if fileSize(t, segPath(dir, 1)) != 800_348 || fileSize(t, segPath(dir, 2)) != 800_348 {
+	if fileSize(t, segPath(dir, 1)) != 800_364 || fileSize(t, segPath(dir, 2)) != 800_364 {
 		t.Fatal("a sealed segment was changed")
 	}
 	if id := mustAppend(t, l, "again"); id != 5 || l.offsets[4] != (pos{3, 0}) {

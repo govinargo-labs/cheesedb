@@ -21,13 +21,18 @@ func uv(nums ...uint64) []byte {
 }
 
 func TestStructureRoundTrip(t *testing.T) {
-	if s, err := decodeLot(encodeLot("web_page")); err != nil || s != "web_page" {
-		t.Errorf("lot: got %q, %v", s, err)
+	pl := place{scope: 7, expires: 1_798_761_600}
+	if p, s, err := decodeLot(encodeLot(pl, "web_page"), 9); err != nil || s != "web_page" || p != pl {
+		t.Errorf("lot: got %+v %q, %v", p, s, err)
 	}
 
 	legs := []Leg{{1}, {2, 300}, {5, 7, 1_000_000}}
-	if got, err := decodeMemory(encodeMemory(legs), 2_000_000); err != nil || !reflect.DeepEqual(got, legs) {
-		t.Errorf("memory: got %v, %v", got, err)
+	if p, got, err := decodeMemory(encodeMemory(pl, legs), 2_000_000); err != nil || !reflect.DeepEqual(got, legs) || p != pl {
+		t.Errorf("memory: got %+v %v, %v", p, got, err)
+	}
+
+	if parent, k, err := decodeScope(encodeScope(3, Tenant), 4); err != nil || parent != 3 || k != Tenant {
+		t.Errorf("scope: got %d %d, %v", parent, k, err)
 	}
 
 	target, m, r, err := decodeRecall(encodeRecall(42, Strict, Erase), 50)
@@ -83,7 +88,7 @@ func TestManyLegsAreQuick(t *testing.T) {
 	if err != nil {
 		t.Fatalf("canonicalLegs: %v", err)
 	}
-	got, err := decodeMemory(encodeMemory(canon), first+n)
+	_, got, err := decodeMemory(encodeMemory(place{}, canon), first+n)
 	if err != nil {
 		t.Fatalf("decodeMemory: %v", err)
 	}
@@ -121,8 +126,14 @@ func TestDecodeRejectsMalformed(t *testing.T) {
 		"truncated uvarint":     {0x80},
 		"legs count claims two": uv(2, 1, 4),
 	}
+	memory["scope = own id"] = append(uv(self, 0), uv(1, 1, 4)...)
+	memory["expiry past 2106"] = append(uv(0, 1<<32), uv(1, 1, 4)...)
+	memory["no place"] = nil
 	for name, b := range memory {
-		if _, err := decodeMemory(b, self); !errors.Is(err, errMalformed) {
+		if name != "scope = own id" && name != "expiry past 2106" && name != "no place" {
+			b = append(uv(0, 0), b...) // a valid place first, so only the legs are wrong
+		}
+		if _, _, err := decodeMemory(b, self); !errors.Is(err, errMalformed) {
 			t.Errorf("memory %s: got %v, want errMalformed", name, err)
 		}
 	}
@@ -158,8 +169,38 @@ func TestDecodeRejectsMalformed(t *testing.T) {
 	}
 
 	for _, s := range []string{"", strings.Repeat("x", 256), "\xff"} {
-		if _, err := decodeLot([]byte(s)); !errors.Is(err, errMalformed) {
+		if _, _, err := decodeLot(append(uv(0, 0), s...), self); !errors.Is(err, errMalformed) {
 			t.Errorf("lot %q: got %v, want errMalformed", s, err)
 		}
+	}
+	if _, _, err := decodeLot(append(uv(self, 0), "x"...), self); !errors.Is(err, errMalformed) {
+		t.Errorf("lot in its own scope: got %v, want errMalformed", err)
+	}
+
+	scope := map[string][]byte{
+		"empty":            nil,
+		"no kind":          uv(0),
+		"kind 0":           append(uv(0), 0),
+		"kind 4":           append(uv(0), 4),
+		"parent = own id":  append(uv(self), byte(Plain)),
+		"trailing byte":    append(uv(0), byte(Plain), 0),
+		"truncated parent": {0x80},
+	}
+	for name, b := range scope {
+		if _, _, err := decodeScope(b, self); !errors.Is(err, errMalformed) {
+			t.Errorf("scope %s: got %v, want errMalformed", name, err)
+		}
+	}
+}
+
+// TestOverlongUvarintRefused: 1 can also be written 0x81 0x00 (a padded
+// uvarint), which binary.Uvarint accepts; the decoders do not, so every
+// structure has exactly one valid encoding.
+func TestOverlongUvarintRefused(t *testing.T) {
+	if _, _, _, err := decodeRecall([]byte{0x81, 0x00, byte(Fair), byte(Untrusted)}, 5); !errors.Is(err, errMalformed) {
+		t.Fatalf("got %v, want errMalformed", err)
+	}
+	if target, _, _, err := decodeRecall([]byte{0x01, byte(Fair), byte(Untrusted)}, 5); err != nil || target != 1 {
+		t.Fatalf("the short form: %d, %v", target, err)
 	}
 }

@@ -50,6 +50,8 @@ var (
 	ErrDeadParent  = errors.New("ledger: parent is recalled or dead")
 	ErrBadLegs     = errors.New("ledger: invalid legs")
 	ErrBadArgument = errors.New("ledger: invalid argument")
+	ErrScopeLink   = errors.New("ledger: a memory in this scope may not depend on that parent")
+	ErrScopeExists = errors.New("ledger: scope already exists")
 )
 
 // Item is what Get returns.
@@ -58,7 +60,21 @@ type Item struct {
 	Kind     record.Type // record.TypeLot or record.TypeMemory
 	Data     []byte      // nil once redacted
 	Alive    bool
-	Redacted bool // the content was erased from disk (Erase or Compact)
+	Redacted bool   // the content was erased from disk (Erase or Compact)
+	Scope    string // its scope's path, "" for the root
+	Expires  int64  // effective expiry in unix seconds (see Place), 0 = never
+	Written  int64  // when it was written, unix milliseconds
+}
+
+// Place says where a new lot or memory goes and how long it lasts.
+type Place struct {
+	// Scope is a path such as "customers/acme", "" for the root. Missing
+	// scopes on the way are created, as plain scopes, in the same write.
+	Scope string
+	// Expires is when it expires, in unix seconds; 0 = never. A memory
+	// also expires once every leg has a parent that expired (its
+	// effective expiry, Item.Expires).
+	Expires uint32
 }
 
 // Ledger is one agent's open ledger.
@@ -83,6 +99,13 @@ type Ledger struct {
 	// can look an index up with mu's read lock.
 	indexes map[string]*vindex
 	closed  bool // set by Close, under write
+
+	// stateErr is set, under write, if a record reached the log but the
+	// state refused it. That cannot happen while the checks before each
+	// append hold; if it ever does, the state is behind the log, the next
+	// ids would be predicted wrongly, so every later write is refused
+	// until the ledger is reopened (as the log does after a failed fsync).
+	stateErr error
 
 	// The snapshot on disk (state.snap, snapshot.go). Both are changed
 	// only by holders of write, or by Open.
@@ -192,43 +215,142 @@ func (l *Ledger) Close() error {
 	return errors.Join(l.closeIndexes(), l.log.Close())
 }
 
-// AddLot registers a source. sourceType is the caller's label for it, such
-// as "user_message" or "web_page"; the engine does not judge it.
+// AddLot registers a source in the root scope. sourceType is the
+// caller's label for it, such as "user_message" or "web_page"; the engine
+// does not judge it.
 func (l *Ledger) AddLot(sourceType string, data []byte) (ID, error) {
+	return l.AddLotIn(Place{}, sourceType, data)
+}
+
+// AddLotIn is AddLot in a given scope and with an expiry.
+func (l *Ledger) AddLotIn(p Place, sourceType string, data []byte) (ID, error) {
 	if err := checkSourceType(sourceType); err != nil {
 		return 0, err
 	}
-	l.write.Lock()
-	defer l.write.Unlock()
-	id, err := l.log.AppendBatch([]logfile.Entry{{Type: record.TypeLot, Structure: encodeLot(sourceType), Data: data}})
-	if err != nil {
-		return 0, err
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return ID(id), l.st.addLot(ID(id))
-}
-
-// Remember stores a memory learned through one or more legs. Every parent
-// must be an existing lot or memory that is still alive.
-func (l *Ledger) Remember(data []byte, legs ...Leg) (ID, error) {
-	legs, err := canonicalLegs(legs)
+	names, err := splitScope(p.Scope)
 	if err != nil {
 		return 0, err
 	}
 	l.write.Lock()
 	defer l.write.Unlock()
 	// Reading st without mu is safe here: only holders of l.write change it.
+	w, err := l.st.plan(names, Plain)
+	if err != nil {
+		return 0, err
+	}
+	pl := place{scope: w.scope, expires: p.Expires}
+	return l.appendWithScopes(w, logfile.Entry{Type: record.TypeLot, Structure: encodeLot(pl, sourceType), Data: data},
+		func(id ID) error { return l.st.addLot(id, pl) })
+}
+
+// Remember stores a memory in the root scope, learned through one or more
+// legs. Every parent must be an existing lot or memory that is still
+// alive.
+func (l *Ledger) Remember(data []byte, legs ...Leg) (ID, error) {
+	return l.RememberIn(Place{}, data, legs...)
+}
+
+// RememberIn is Remember in a given scope and with an expiry. Every
+// parent must also be in a scope this one may depend on (ErrScopeLink):
+// the same tenant, a shared scope, or, outside tenants, a plain scope.
+func (l *Ledger) RememberIn(p Place, data []byte, legs ...Leg) (ID, error) {
+	legs, err := canonicalLegs(legs)
+	if err != nil {
+		return 0, err
+	}
+	names, err := splitScope(p.Scope)
+	if err != nil {
+		return 0, err
+	}
+	l.write.Lock()
+	defer l.write.Unlock()
 	if err := l.st.checkParents(legs); err != nil {
 		return 0, err
 	}
-	id, err := l.log.AppendBatch([]logfile.Entry{{Type: record.TypeMemory, Structure: encodeMemory(legs), Data: data}})
+	w, err := l.st.plan(names, Plain)
+	if err != nil {
+		return 0, err
+	}
+	if err := l.st.checkLinks(w.zone, legs); err != nil {
+		return 0, err
+	}
+	pl := place{scope: w.scope, expires: p.Expires}
+	return l.appendWithScopes(w, logfile.Entry{Type: record.TypeMemory, Structure: encodeMemory(pl, legs), Data: data},
+		func(id ID) error { return l.st.addMemory(id, pl, legs) })
+}
+
+// CreateScope creates the scope at path as a scope of kind k (and any
+// missing plain scopes above it). A tenant or shared scope cannot be
+// inside another one. If the scope already exists with kind k, it does
+// nothing; with another kind, it returns ErrScopeExists.
+func (l *Ledger) CreateScope(path string, k ScopeKind) error {
+	if !k.valid() {
+		return fmt.Errorf("%w: scope kind %d", ErrBadArgument, k)
+	}
+	names, err := splitScope(path)
+	if err != nil {
+		return err
+	}
+	if len(names) == 0 {
+		return fmt.Errorf("%w: the root scope always exists", ErrBadArgument)
+	}
+	l.write.Lock()
+	defer l.write.Unlock()
+	w, err := l.st.plan(names, k)
+	if err != nil {
+		return err
+	}
+	if len(w.missing) == 0 {
+		if l.st.scopes[w.scope].kind != k {
+			return fmt.Errorf("%w: %q", ErrScopeExists, path)
+		}
+		return nil
+	}
+	if k != Plain && w.zone != 0 {
+		return fmt.Errorf("%w: %q would be a tenant or shared scope inside another one", ErrBadArgument, path)
+	}
+	_, err = l.appendWithScopes(w, logfile.Entry{}, nil)
+	return err
+}
+
+// appendWithScopes appends the SCOPE records w plans, then e (unless e has no type),
+// in one batch, and applies them to the state, e through add. It returns
+// e's id. Callers hold l.write.
+func (l *Ledger) appendWithScopes(w scopePlan, e logfile.Entry, add func(ID) error) (ID, error) {
+	if l.stateErr != nil {
+		return 0, l.stateErr
+	}
+	entries := w.entries()
+	if e.Type != 0 {
+		entries = append(entries, e)
+	}
+	first, err := l.log.AppendBatch(entries)
 	if err != nil {
 		return 0, err
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return ID(id), l.st.addMemory(ID(id), legs)
+	id := ID(first)
+	for _, m := range w.missing {
+		if err := l.st.addScope(id, m.parent, m.kind, m.name); err != nil {
+			return 0, l.stateBehind(err)
+		}
+		id++
+	}
+	if add == nil {
+		return 0, nil
+	}
+	if err := add(id); err != nil {
+		return 0, l.stateBehind(err)
+	}
+	return id, nil
+}
+
+// stateBehind records that the state refused a record already in the
+// log (see stateErr) and returns the error to report.
+func (l *Ledger) stateBehind(err error) error {
+	l.stateErr = fmt.Errorf("ledger: a record is on disk but the state refused it (reopen to rebuild): %w", err)
+	return l.stateErr
 }
 
 // Recall recalls a lot or memory and returns the memories that died because
@@ -252,6 +374,9 @@ func (l *Ledger) Recall(target ID, m Mode, r Reason) ([]ID, error) {
 	}
 	l.write.Lock()
 	defer l.write.Unlock()
+	if l.stateErr != nil {
+		return nil, l.stateErr
+	}
 	if !l.st.isLotOrMemory(target) {
 		return nil, fmt.Errorf("%w: %d", ErrUnknownID, target)
 	}
@@ -273,7 +398,7 @@ func (l *Ledger) Recall(target ID, m Mode, r Reason) ([]ID, error) {
 	}
 	l.mu.Unlock()
 	if err != nil {
-		return nil, err
+		return nil, l.stateBehind(err)
 	}
 	l.forgetVectors(target, removed)
 	// Vectors before text: if this stops in between, the text is still on
@@ -352,7 +477,8 @@ func (l *Ledger) Get(id ID) (Item, error) {
 	var it Item
 	if ok {
 		n := l.st.node(id)
-		it = Item{ID: id, Kind: n.kind, Alive: !n.dead, Redacted: n.redacted}
+		it = Item{ID: id, Kind: n.kind, Alive: !n.dead, Redacted: n.redacted,
+			Scope: l.st.path(ID(n.scope)), Expires: int64(n.expires)}
 	}
 	l.mu.RUnlock()
 	if !ok {
@@ -364,5 +490,6 @@ func (l *Ledger) Get(id ID) (Item, error) {
 		return Item{}, err
 	}
 	it.Data = r.Data()
+	it.Written = r.Written
 	return it, nil
 }

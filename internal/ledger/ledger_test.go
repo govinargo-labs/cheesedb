@@ -239,12 +239,17 @@ func TestGet(t *testing.T) {
 	must(l.Recall(r.c, Fair, Untrusted))
 
 	for _, want := range []Item{
-		{r.a, record.TypeLot, []byte("I live in Pune"), true, false},
-		{r.c, record.TypeLot, []byte("Pune: rain"), false, false},
-		{r.m1, record.TypeMemory, []byte("user lives in Pune"), true, false},
-		{r.m3, record.TypeMemory, []byte("carry an umbrella"), false, false},
+		{ID: r.a, Kind: record.TypeLot, Data: []byte("I live in Pune"), Alive: true},
+		{ID: r.c, Kind: record.TypeLot, Data: []byte("Pune: rain")},
+		{ID: r.m1, Kind: record.TypeMemory, Data: []byte("user lives in Pune"), Alive: true},
+		{ID: r.m3, Kind: record.TypeMemory, Data: []byte("carry an umbrella")},
 	} {
-		if got := must(l.Get(want.ID)); !reflect.DeepEqual(got, want) {
+		got := must(l.Get(want.ID))
+		if got.Written <= 0 {
+			t.Errorf("Get(%d).Written = %d, want a time", want.ID, got.Written)
+		}
+		got.Written = 0
+		if !reflect.DeepEqual(got, want) {
 			t.Errorf("Get(%d) = %+v, want %+v", want.ID, got, want)
 		}
 	}
@@ -286,7 +291,7 @@ func TestReplayMatchesLive(t *testing.T) {
 // on Open rather than loaded.
 func TestCorruptHistoryRefused(t *testing.T) {
 	for name, memoryStructure := range map[string][]byte{
-		"memory with a recalled parent": encodeMemory([]Leg{{1}}),
+		"memory with a recalled parent": encodeMemory(place{}, []Leg{{1}}),
 		"memory with no legs":           uv(0),
 	} {
 		dir := t.TempDir()
@@ -295,7 +300,7 @@ func TestCorruptHistoryRefused(t *testing.T) {
 			t.Fatal(err)
 		}
 		_, err = raw.AppendBatch([]logfile.Entry{
-			{Type: record.TypeLot, Structure: encodeLot("web_page")},
+			{Type: record.TypeLot, Structure: encodeLot(place{}, "web_page")},
 			{Type: record.TypeRecall, Structure: encodeRecall(1, Fair, Untrusted)},
 			{Type: record.TypeMemory, Structure: memoryStructure},
 		})

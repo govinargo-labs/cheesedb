@@ -535,7 +535,7 @@ func TestBrokenIndexIsolated(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			lg.AppendBatch([]logfile.Entry{{Type: record.TypeLot, Structure: encodeLot("x"), Data: []byte("x")}})
+			lg.AppendBatch([]logfile.Entry{{Type: record.TypeLot, Structure: encodeLot(place{}, "x"), Data: []byte("x")}})
 			lg.Close()
 		},
 	}

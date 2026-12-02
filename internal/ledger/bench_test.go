@@ -105,9 +105,9 @@ func writeDataset(b *testing.B, dir string, size int) {
 		batch, bytes = batch[:0], 0
 	}
 	for _, op := range benchgen.Dataset(size) {
-		e := logfile.Entry{Type: record.TypeLot, Structure: encodeLot(benchgen.SourceType), Data: benchgen.Content}
+		e := logfile.Entry{Type: record.TypeLot, Structure: encodeLot(place{}, benchgen.SourceType), Data: benchgen.Content}
 		if !op.Lot {
-			e = logfile.Entry{Type: record.TypeMemory, Structure: encodeMemory(toLegs(op.Legs)), Data: benchgen.Content}
+			e = logfile.Entry{Type: record.TypeMemory, Structure: encodeMemory(place{}, toLegs(op.Legs)), Data: benchgen.Content}
 		}
 		n := record.PrefixSize + record.HeaderSize + len(e.Structure) + record.SaltSize + len(e.Data)
 		if bytes+n > logfile.MaxBatchBytes {
@@ -389,9 +389,9 @@ func addProbeToState(b *testing.B, s *state, width int) ID {
 		id := first + ID(i)
 		var err error
 		if op.Lot {
-			err = s.addLot(id)
+			err = s.addLot(id, place{})
 		} else {
-			err = s.addMemory(id, toLegs(op.Legs))
+			err = s.addMemory(id, place{}, toLegs(op.Legs))
 		}
 		if err != nil {
 			b.Fatal(err)
