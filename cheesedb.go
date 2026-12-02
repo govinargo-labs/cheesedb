@@ -44,6 +44,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -65,6 +66,7 @@ type (
 	Hit       = ledger.Hit
 	Embedding = ledger.Embedding
 	IndexInfo = ledger.IndexInfo
+	ScopeKind = ledger.ScopeKind
 )
 
 const (
@@ -77,6 +79,11 @@ const (
 
 	// MaxDims caps the values per vector in an index.
 	MaxDims = ledger.MaxDims
+
+	// Scope kinds, for CreateScope (see Agent.Scope).
+	ScopePlain  = ledger.Plain  // links freely with other plain scopes
+	ScopeTenant = ledger.Tenant // nothing outside it may depend on what is inside it
+	ScopeShared = ledger.Shared // anyone may depend on it; it depends only on shared scopes
 )
 
 var (
@@ -89,6 +96,12 @@ var (
 	ErrIndexExists = ledger.ErrIndexExists
 	ErrBadVector   = ledger.ErrBadVector
 	ErrRecalled    = ledger.ErrRecalled
+	ErrScopeLink   = ledger.ErrScopeLink
+	ErrScopeExists = ledger.ErrScopeExists
+
+	// ErrNeedRoot means the call changes the whole agent (Compact, indexes,
+	// scopes), so a handle limited to a scope may not make it.
+	ErrNeedRoot = errors.New("cheesedb: needs a handle on the whole agent, not one limited to a scope")
 
 	// ErrBroken means a write to this agent's log failed (a full disk, an
 	// I/O error). The agent refuses further writes until it is opened
@@ -476,11 +489,130 @@ func (s *Store) Close() error {
 
 // Agent is a handle on one agent's memory. Every method acts on this agent
 // only; none takes an agent name or id.
+//
+// A handle from OpenAgent sees the whole agent. One from Scope sees only
+// part of it: see Scope.
 type Agent struct {
 	s      *Store
 	key    [32]byte
 	sh     *shared
 	closed atomic.Bool
+
+	scope string   // where it writes, and what it sees; "" = the whole agent
+	cite  []string // scopes it may also read and use as parents
+}
+
+// Scope returns a new handle on the same agent that sees only the scope at
+// path and the scopes below it, plus the scopes in cite, which it may read
+// and use as parents but never write to or recall. A scope is a path such
+// as "customers/acme"; the levels are 1-64 characters of a-z, 0-9, ".",
+// "_" and "-". It is created by the first write into it.
+//
+// With the handle:
+//   - AddLot and Remember write into path;
+//   - Get, Active and Search see path and below, and the cite scopes;
+//     anything else is reported as ErrUnknownID, as if it did not exist;
+//   - Recall and WouldRecall take only ids in path or below, and return
+//     only the removed memories this handle can see (a recall still
+//     removes everything that depended on the target, wherever it is);
+//   - Compact, CreateIndex, DropIndex and CreateScope return ErrNeedRoot.
+//
+// path must be inside this handle's own scope, and every cite scope inside
+// what this handle can see: a handle can only narrow. Close it like any
+// handle. It is a filter chosen by the caller, not a permission: whoever
+// holds the token can open the whole agent.
+func (a *Agent) Scope(path string, cite ...string) (*Agent, error) {
+	if err := ledger.CheckScope(path); err != nil {
+		return nil, err
+	}
+	if !inScope(path, a.scope) {
+		return nil, fmt.Errorf("%w: %q is not inside this handle's scope %q", ErrBadArgument, path, a.scope)
+	}
+	for _, c := range cite {
+		if err := ledger.CheckScope(c); err != nil {
+			return nil, err
+		}
+		if !a.sees(c) {
+			return nil, fmt.Errorf("%w: %q is not visible to this handle", ErrBadArgument, c)
+		}
+	}
+	s := a.s
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if a.closed.Load() || s.closed || s.open[a.key] != a.sh {
+		return nil, ErrClosed
+	}
+	a.sh.handles++
+	return &Agent{s: s, key: a.key, sh: a.sh, scope: path, cite: slices.Clone(cite)}, nil
+}
+
+// ScopePath returns the scope this handle writes to and sees ("" for the
+// whole agent).
+func (a *Agent) ScopePath() string { return a.scope }
+
+// inScope reports whether scope path is place or below it. Levels are
+// compared whole, so "acme-corp" is not inside "acme".
+func inScope(path, place string) bool {
+	return place == "" || path == place || strings.HasPrefix(path, place+"/")
+}
+
+// sees reports whether something in scope path is visible to a.
+func (a *Agent) sees(path string) bool {
+	if inScope(path, a.scope) {
+		return true
+	}
+	for _, c := range a.cite {
+		if inScope(path, c) {
+			return true
+		}
+	}
+	return false
+}
+
+// places is what a search or a listing of a covers: nil for the whole
+// agent.
+func (a *Agent) places() []string {
+	if a.scope == "" {
+		return nil
+	}
+	return append([]string{a.scope}, a.cite...)
+}
+
+// check returns ErrUnknownID unless id is a lot or memory this handle can
+// see (own scope only, if mine), so a scoped handle cannot tell an item
+// elsewhere from one that does not exist.
+func (a *Agent) check(l *ledger.Ledger, id ID, mine bool) error {
+	if a.scope == "" {
+		return nil
+	}
+	path, err := l.ScopeOf(id)
+	if err == nil && (mine && inScope(path, a.scope) || !mine && a.sees(path)) {
+		return nil
+	}
+	return fmt.Errorf("%w: %d", ErrUnknownID, id)
+}
+
+// visible keeps the ids of ids this handle can see.
+func (a *Agent) visible(l *ledger.Ledger, ids []ID) []ID {
+	if a.scope == "" {
+		return ids
+	}
+	var out []ID
+	for _, id := range ids {
+		if a.check(l, id, false) == nil {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+// root returns the ledger, or ErrNeedRoot for a scoped handle.
+func (a *Agent) root() (*ledger.Ledger, error) {
+	l, err := a.ledger()
+	if err == nil && a.scope != "" {
+		return nil, ErrNeedRoot
+	}
+	return l, err
 }
 
 func (a *Agent) ledger() (*ledger.Ledger, error) {
@@ -494,31 +626,60 @@ func (a *Agent) ledger() (*ledger.Ledger, error) {
 // from the snapshot, any torn tail cut off), so a recovery is never silent.
 func (a *Agent) Report() Report { return a.sh.report }
 
-// AddLot registers a source. See ledger.Ledger.AddLot.
+// AddLot registers a source, in this handle's scope. See
+// ledger.Ledger.AddLot.
 func (a *Agent) AddLot(sourceType string, data []byte) (ID, error) {
 	l, err := a.ledger()
 	if err != nil {
 		return 0, err
 	}
-	return l.AddLot(sourceType, data)
+	return l.AddLotIn(ledger.Place{Scope: a.scope}, sourceType, data)
 }
 
-// Remember stores a memory with the legs it was learned from.
+// Remember stores a memory with the legs it was learned from, in this
+// handle's scope. Every parent must be visible to this handle, and in a
+// scope this one may depend on (ErrScopeLink).
 func (a *Agent) Remember(data []byte, legs ...Leg) (ID, error) {
 	l, err := a.ledger()
 	if err != nil {
 		return 0, err
 	}
-	return l.Remember(data, legs...)
+	for _, leg := range legs {
+		for _, p := range leg {
+			if err := a.check(l, p, false); err != nil {
+				return 0, err
+			}
+		}
+	}
+	return l.RememberIn(ledger.Place{Scope: a.scope}, data, legs...)
 }
 
-// Recall recalls a lot or memory and returns the memories that died.
+// Recall recalls a lot or memory and returns the memories that died (for
+// a scoped handle, those it can see).
 func (a *Agent) Recall(id ID, m Mode, r Reason) ([]ID, error) {
 	l, err := a.ledger()
 	if err != nil {
 		return nil, err
 	}
-	return l.Recall(id, m, r)
+	if err := a.check(l, id, true); err != nil {
+		return nil, err
+	}
+	removed, err := l.Recall(id, m, r)
+	return a.visible(l, removed), err
+}
+
+// CreateScope creates the scope at path, of kind k: plain, tenant or
+// shared (see ARCHITECTURE.md section 10). Missing scopes above it are
+// created as plain ones. A scope's kind never changes: creating it again
+// with the same kind does nothing, with another returns ErrScopeExists.
+// Create tenants and shared scopes before writing into them: a write into
+// a missing scope creates it as plain.
+func (a *Agent) CreateScope(path string, k ScopeKind) error {
+	l, err := a.root()
+	if err != nil {
+		return err
+	}
+	return l.CreateScope(path, k)
 }
 
 // WouldRecall returns the memories Recall(id, m, ...) would remove now,
@@ -530,22 +691,30 @@ func (a *Agent) WouldRecall(id ID, m Mode) ([]ID, error) {
 	if err != nil {
 		return nil, err
 	}
-	return l.WouldRecall(id, m)
+	if err := a.check(l, id, true); err != nil {
+		return nil, err
+	}
+	removed, err := l.WouldRecall(id, m)
+	return a.visible(l, removed), err
 }
 
-// Active returns the ids of this agent's live memories.
+// Active returns the ids of this agent's live memories (for a scoped
+// handle, those it can see).
 func (a *Agent) Active() ([]ID, error) {
 	l, err := a.ledger()
 	if err != nil {
 		return nil, err
 	}
-	return l.Active(), nil
+	return l.ActiveIn(a.places()...)
 }
 
 // Get returns one of this agent's lots or memories.
 func (a *Agent) Get(id ID) (Item, error) {
 	l, err := a.ledger()
 	if err != nil {
+		return Item{}, err
+	}
+	if err := a.check(l, id, false); err != nil {
 		return Item{}, err
 	}
 	return l.Get(id)
@@ -556,7 +725,7 @@ func (a *Agent) Get(id ID) (Item, error) {
 // only when called. It also erases the vectors of dead items, and vectors
 // replaced by a newer one, in every index (not counted).
 func (a *Agent) Compact() (int, error) {
-	l, err := a.ledger()
+	l, err := a.root()
 	if err != nil {
 		return 0, err
 	}
@@ -582,7 +751,7 @@ func (a *Agent) Verify() ([32]byte, error) {
 //
 // cheesedb never calls a model: the caller computes every vector.
 func (a *Agent) CreateIndex(name string, dims int, label string) error {
-	l, err := a.ledger()
+	l, err := a.root()
 	if err != nil {
 		return err
 	}
@@ -592,7 +761,7 @@ func (a *Agent) CreateIndex(name string, dims int, label string) error {
 // DropIndex deletes an index and every vector in it. It is also how to
 // recover from a damaged index: drop it, create it, embed again.
 func (a *Agent) DropIndex(name string) error {
-	l, err := a.ledger()
+	l, err := a.root()
 	if err != nil {
 		return err
 	}
@@ -621,6 +790,9 @@ func (a *Agent) Embed(index string, id ID, vec []float32) error {
 	if err != nil {
 		return err
 	}
+	if err := a.check(l, id, false); err != nil {
+		return err
+	}
 	return l.Embed(index, id, vec)
 }
 
@@ -633,19 +805,25 @@ func (a *Agent) EmbedBatch(index string, items []Embedding) error {
 	if err != nil {
 		return err
 	}
+	for _, it := range items {
+		if err := a.check(l, it.ID, false); err != nil {
+			return err
+		}
+	}
 	return l.EmbedBatch(index, items)
 }
 
 // Search returns up to k lots or memories whose vectors are closest to
 // query (cosine similarity), best first. Every result is alive. Read the
 // text with Get. The search is exact: it compares query with every vector.
-// The first search of an index reads it from disk.
+// The first search of an index reads it from disk. A scoped handle
+// searches only what it can see, and still gets the exact top k of that.
 func (a *Agent) Search(index string, query []float32, k int) ([]Hit, error) {
 	l, err := a.ledger()
 	if err != nil {
 		return nil, err
 	}
-	return l.Search(index, query, k)
+	return l.Search(index, query, k, a.places()...)
 }
 
 // VerifyIndex checks one index's log on disk like Verify checks the main

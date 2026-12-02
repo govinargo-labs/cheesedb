@@ -881,7 +881,13 @@ Back up the whole agent folder, index folders included, in one go.
 
 ## 10. Scopes
 
-A scope is a path such as `customers/acme/billing`. Every lot and memory is in one scope, chosen when it is written and never changed; the root scope is `""`. Scopes are optional: an agent that never names one keeps everything in the root. Not built yet: handles limited to a scope (filtered reads, search and recall), and processing of expired items.
+A scope is a path such as `customers/acme/billing`. Every lot and memory is in one scope, chosen when it is written and never changed; the root scope is `""`. Scopes are optional: an agent that never names one keeps everything in the root. Not built yet: processing of expired items, and erasing a whole scope.
+
+### Handles limited to a scope
+
+`agent.Scope("customers/acme", "policies")` returns a handle on the same agent that writes into `customers/acme` and sees only it, the scopes below it, and the cited scopes (`policies`), which it may read and use as parents but never write to or recall. Anything else is `ErrUnknownID`, the same answer as for an id that does not exist, so a handle cannot learn what lies outside it. `Search` and `Active` cover only what it sees; `Recall` takes only ids in its own scope and returns only the removed memories it can see (the cascade itself still follows provenance wherever it leads; the tenant rules above keep it inside a tenant). Calls that change the whole agent (`Compact`, `CreateIndex`, `DropIndex`, `CreateScope`) need the whole-agent handle (`ErrNeedRoot`). A handle can only narrow. Matching is by whole levels: `acme` does not contain `acme-corp`.
+
+A scope is a filter the caller chooses, not a permission: whoever holds the agent's token can open the whole agent. Tokens bound to a scope are planned.
 
 ### On disk
 

@@ -469,6 +469,39 @@ func (l *Ledger) Active() []ID {
 	return ids
 }
 
+// ActiveIn is Active for the lots and memories in places (scope paths)
+// or below them; see Search for what a place matches.
+func (l *Ledger) ActiveIn(places ...string) ([]ID, error) {
+	in, err := l.keepIn(places)
+	if err != nil || in == nil {
+		return l.Active(), err
+	}
+	var ids []ID
+	for _, id := range l.Active() {
+		if in(uint64(id)) {
+			ids = append(ids, id)
+		}
+	}
+	return ids, nil
+}
+
+// ScopeOf returns the scope path of lot or memory id, without reading the
+// disk.
+func (l *Ledger) ScopeOf(id ID) (string, error) {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	if !l.st.isLotOrMemory(id) {
+		return "", fmt.Errorf("%w: %d", ErrUnknownID, id)
+	}
+	return l.st.path(ID(l.st.node(id).scope)), nil
+}
+
+// CheckScope reports whether path is a valid scope path ("" is the root).
+func CheckScope(path string) error {
+	_, err := splitScope(path)
+	return err
+}
+
 // Get returns a lot or memory: its kind, whether it is alive, and its data,
 // read from disk.
 func (l *Ledger) Get(id ID) (Item, error) {

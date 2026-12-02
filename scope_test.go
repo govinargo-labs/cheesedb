@@ -1,0 +1,185 @@
+package cheesedb_test
+
+import (
+	"errors"
+	"math/rand/v2"
+	"slices"
+	"testing"
+
+	"github.com/govinargo-labs/cheesedb"
+)
+
+// openRoot opens a fresh store and agent and returns the whole-agent
+// handle.
+func openRoot(t *testing.T) *cheesedb.Agent {
+	t.Helper()
+	s := must(cheesedb.Open(t.TempDir()))
+	t.Cleanup(func() { s.Close() })
+	ag := must(s.OpenAgent(must(s.CreateAgent("bot"))))
+	t.Cleanup(func() { ag.Close() })
+	return ag
+}
+
+func scoped(t *testing.T, a *cheesedb.Agent, path string, cite ...string) *cheesedb.Agent {
+	t.Helper()
+	h, err := a.Scope(path, cite...)
+	if err != nil {
+		t.Fatalf("Scope(%q, %q): %v", path, cite, err)
+	}
+	t.Cleanup(func() { h.Close() })
+	return h
+}
+
+// vec gives each id its own direction, so a search for vec(id) ranks id
+// first.
+func vec(id cheesedb.ID) []float32 {
+	rng := rand.New(rand.NewPCG(uint64(id), 7))
+	v := make([]float32, 8)
+	for i := range v {
+		v[i] = float32(rng.NormFloat64())
+	}
+	return v
+}
+
+// TestScopedHandles is the support-bot story: two tenants and a shared
+// policy. Each tenant's handle writes into its own scope, sees only it
+// (and the shared policy it cites), and anything else looks as if it did
+// not exist.
+func TestScopedHandles(t *testing.T) {
+	root := openRoot(t)
+	must(0, root.CreateScope("acme", cheesedb.ScopeTenant))
+	must(0, root.CreateScope("globex", cheesedb.ScopeTenant))
+	must(0, root.CreateScope("policies", cheesedb.ScopeShared))
+	must(0, root.CreateIndex("default", 8, ""))
+
+	pol := scoped(t, root, "policies")
+	acme := scoped(t, root, "acme", "policies")
+	globex := scoped(t, root, "globex", "policies")
+
+	refund := must(pol.AddLot("doc", []byte("refunds within 30 days")))
+	invoice := must(acme.AddLot("email", []byte("acme: invoice 42 unpaid")))
+	mAcme := must(acme.Remember([]byte("acme may get a refund for 42"), cheesedb.Leg{invoice, refund}))
+	gLot := must(globex.AddLot("email", []byte("globex: order 7 late")))
+	for _, id := range []cheesedb.ID{refund, invoice, mAcme, gLot} {
+		must(0, root.Embed("default", id, vec(id)))
+	}
+
+	if it := must(root.Get(mAcme)); it.Scope != "acme" {
+		t.Fatalf("Acme's memory is in %q, want acme", it.Scope)
+	}
+
+	// Globex cannot see, use, search or recall Acme's items.
+	if _, err := globex.Get(invoice); !errors.Is(err, cheesedb.ErrUnknownID) {
+		t.Errorf("globex Get(acme's lot) = %v, want ErrUnknownID", err)
+	}
+	if _, err := globex.Remember([]byte("x"), cheesedb.Leg{invoice}); !errors.Is(err, cheesedb.ErrUnknownID) {
+		t.Errorf("globex Remember from acme's lot = %v, want ErrUnknownID", err)
+	}
+	if _, err := globex.Recall(invoice, cheesedb.Fair, cheesedb.Erase); !errors.Is(err, cheesedb.ErrUnknownID) {
+		t.Errorf("globex Recall(acme's lot) = %v, want ErrUnknownID", err)
+	}
+	if _, err := globex.WouldRecall(invoice, cheesedb.Fair); !errors.Is(err, cheesedb.ErrUnknownID) {
+		t.Errorf("globex WouldRecall(acme's lot) = %v, want ErrUnknownID", err)
+	}
+	if err := globex.Embed("default", invoice, vec(invoice)); !errors.Is(err, cheesedb.ErrUnknownID) {
+		t.Errorf("globex Embed(acme's lot) = %v, want ErrUnknownID", err)
+	}
+	for _, h := range must(globex.Search("default", vec(invoice), 10)) {
+		if h.ID == invoice || h.ID == mAcme {
+			t.Errorf("globex's search returned acme's %d", h.ID)
+		}
+	}
+	if got := must(globex.Active()); len(got) != 0 {
+		t.Errorf("globex Active = %v, want none (it has no memories)", got)
+	}
+
+	// Acme sees its own items and the shared policy, but may not recall
+	// the policy (a cite scope is read only).
+	if got := must(acme.Active()); !slices.Equal(got, []cheesedb.ID{mAcme}) {
+		t.Errorf("acme Active = %v, want [%d]", got, mAcme)
+	}
+	if _, err := acme.Get(refund); err != nil {
+		t.Errorf("acme Get(policy): %v", err)
+	}
+	if _, err := acme.Recall(refund, cheesedb.Fair, cheesedb.Untrusted); !errors.Is(err, cheesedb.ErrUnknownID) {
+		t.Errorf("acme Recall(policy) = %v, want ErrUnknownID", err)
+	}
+	if hits := must(acme.Search("default", vec(gLot), 10)); slices.ContainsFunc(hits, func(h cheesedb.Hit) bool { return h.ID == gLot }) {
+		t.Error("acme's search returned globex's lot")
+	}
+
+	// Recalling the shared policy (from its own handle) reaches Acme's
+	// memory; the policy handle cannot see it, so it is not listed.
+	removed := must(pol.Recall(refund, cheesedb.Fair, cheesedb.Untrusted))
+	if len(removed) != 0 {
+		t.Errorf("the policy handle sees removed %v, want none", removed)
+	}
+	if it := must(root.Get(mAcme)); it.Alive {
+		t.Error("Acme's memory survived the recall of the policy it was built on")
+	}
+}
+
+// TestScopeHandleRules: a handle only narrows, cite scopes must be visible,
+// whole-agent calls need the root handle, and "acme" is not "acme-corp".
+func TestScopeHandleRules(t *testing.T) {
+	root := openRoot(t)
+	acme := scoped(t, root, "acme")
+
+	if _, err := acme.Scope("globex"); !errors.Is(err, cheesedb.ErrBadArgument) {
+		t.Errorf("widening to a sibling: %v, want ErrBadArgument", err)
+	}
+	if _, err := acme.Scope(""); !errors.Is(err, cheesedb.ErrBadArgument) {
+		t.Errorf("widening to the root: %v, want ErrBadArgument", err)
+	}
+	if _, err := acme.Scope("acme/billing", "globex"); !errors.Is(err, cheesedb.ErrBadArgument) {
+		t.Errorf("citing what the handle cannot see: %v, want ErrBadArgument", err)
+	}
+	if _, err := root.Scope("Acme"); !errors.Is(err, cheesedb.ErrBadArgument) {
+		t.Errorf("a bad path: %v, want ErrBadArgument", err)
+	}
+	billing := scoped(t, acme, "acme/billing")
+	if billing.ScopePath() != "acme/billing" {
+		t.Errorf("ScopePath = %q", billing.ScopePath())
+	}
+
+	for name, call := range map[string]func() error{
+		"Compact":     func() error { _, err := acme.Compact(); return err },
+		"CreateIndex": func() error { return acme.CreateIndex("x", 8, "") },
+		"DropIndex":   func() error { return acme.DropIndex("x") },
+		"CreateScope": func() error { return acme.CreateScope("acme/x", cheesedb.ScopePlain) },
+	} {
+		if err := call(); !errors.Is(err, cheesedb.ErrNeedRoot) {
+			t.Errorf("%s on a scoped handle: %v, want ErrNeedRoot", name, err)
+		}
+	}
+
+	corp := scoped(t, root, "acme-corp")
+	lot := must(corp.AddLot("x", []byte("corp")))
+	if _, err := acme.Get(lot); !errors.Is(err, cheesedb.ErrUnknownID) {
+		t.Errorf("acme Get(acme-corp's lot) = %v, want ErrUnknownID", err)
+	}
+	inBilling := must(billing.AddLot("x", []byte("bill")))
+	if _, err := acme.Get(inBilling); err != nil {
+		t.Errorf("acme cannot see acme/billing below it: %v", err)
+	}
+	if _, err := billing.Get(must(acme.AddLot("x", []byte("top")))); !errors.Is(err, cheesedb.ErrUnknownID) {
+		t.Errorf("acme/billing sees its parent scope: %v, want ErrUnknownID", err)
+	}
+}
+
+// TestScopedHandleClose: closing a scoped handle leaves the others open,
+// and a closed one refuses calls.
+func TestScopedHandleClose(t *testing.T) {
+	root := openRoot(t)
+	h := must(root.Scope("acme"))
+	must(h.AddLot("x", nil))
+	if err := h.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.AddLot("x", nil); !errors.Is(err, cheesedb.ErrClosed) {
+		t.Errorf("a closed scoped handle: %v, want ErrClosed", err)
+	}
+	if _, err := root.AddLot("x", nil); err != nil {
+		t.Errorf("the root handle after closing a scoped one: %v", err)
+	}
+}
