@@ -31,7 +31,7 @@ func (m *sim) mem(legs ...Leg) ID {
 	m.t.Helper()
 	legs, err := canonicalLegs(legs)
 	if err == nil {
-		err = m.s.checkParents(legs)
+		err = m.s.checkParents(legs, 0)
 	}
 	if err != nil {
 		m.t.Fatal(err)
@@ -145,7 +145,7 @@ func TestMatchesDefinition(t *testing.T) {
 				legs = append(legs, leg)
 			}
 			legs, err := canonicalLegs(legs)
-			if err != nil || m.s.checkParents(legs) != nil {
+			if err != nil || m.s.checkParents(legs, 0) != nil {
 				continue // a random pick may repeat ids or hit a dead or RECALL node
 			}
 			m.mem(legs...)

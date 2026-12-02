@@ -81,7 +81,8 @@ func List(h Host) []Tool {
 				"Use remember with legs for those, or a recall of the original source will miss the copy.",
 			InputSchema: json.RawMessage(`{"type":"object","properties":{` +
 				`"source_type":{"type":"string","description":"what kind of source, e.g. user_message, web_page, weather_tool"},` +
-				`"text":{"type":"string","description":"the source's content"}},` +
+				`"text":{"type":"string","description":"the source's content"},` +
+				`"ttl":{"type":"string","description":"optional: how long to keep it, e.g. 30d or 12h; after that it is forgotten. Leave out to keep it"}},` +
 				`"required":["source_type","text"],"additionalProperties":false}`),
 		},
 		{
@@ -92,7 +93,8 @@ func List(h Host) []Tool {
 				"If a source is recalled, everything learned only from it is removed.",
 			InputSchema: json.RawMessage(`{"type":"object","properties":{` +
 				`"text":{"type":"string","description":"what you learned"},` +
-				`"legs":{"type":"array","minItems":1,"items":{"type":"array","minItems":1,"items":{"type":"integer","minimum":1}}}},` +
+				`"legs":{"type":"array","minItems":1,"items":{"type":"array","minItems":1,"items":{"type":"integer","minimum":1}}},` +
+				`"ttl":{"type":"string","description":"optional: how long to keep it, e.g. 30d or 12h; after that it is forgotten. Leave out to keep it"}},` +
 				`"required":["text","legs"],"additionalProperties":false}`),
 		},
 		{
@@ -195,6 +197,7 @@ func addLot(a *cheesedb.Agent, args []byte) (string, error) {
 	var in struct {
 		SourceType string `json:"source_type"`
 		Text       string `json:"text"`
+		TTL        string `json:"ttl"`
 	}
 	if err := decode(args, &in); err != nil {
 		return "", err
@@ -202,6 +205,11 @@ func addLot(a *cheesedb.Agent, args []byte) (string, error) {
 	if in.SourceType == "" || in.Text == "" {
 		return "", errors.New("add_lot needs source_type and text")
 	}
+	a, done, err := withTTL(a, in.TTL)
+	if err != nil {
+		return "", err
+	}
+	defer done()
 	id, err := a.AddLot(in.SourceType, []byte(in.Text))
 	if err != nil {
 		return "", err
@@ -213,12 +221,18 @@ func remember(h Host, args []byte) (string, error) {
 	var in struct {
 		Text string         `json:"text"`
 		Legs []cheesedb.Leg `json:"legs"`
+		TTL  string         `json:"ttl"`
 	}
 	if err := decode(args, &in); err != nil {
 		return "", err
 	}
 	if in.Text == "" || len(in.Legs) == 0 {
 		return "", errors.New("remember needs text and at least one leg, e.g. legs [[3]]")
+	}
+	if in.TTL != "" {
+		if _, err := cheesedb.ParseTTL(in.TTL); err != nil {
+			return "", err // before the embedding model is called
+		}
 	}
 	var vec []float32
 	var embedErr error
@@ -230,8 +244,13 @@ func remember(h Host, args []byte) (string, error) {
 		return "", err
 	}
 	defer done()
+	w, wdone, err := withTTL(a, in.TTL)
+	if err != nil {
+		return "", err
+	}
+	defer wdone()
 	// The engine itself rejects empty legs, repeated ids and dead parents.
-	id, err := a.Remember([]byte(in.Text), in.Legs...)
+	id, err := w.Remember([]byte(in.Text), in.Legs...)
 	if err != nil {
 		return "", err
 	}
@@ -250,6 +269,23 @@ func remember(h Host, args []byte) (string, error) {
 		return fmt.Sprintf("%s (saved, but search will not find it: %v)", out, embedErr), nil
 	}
 	return out, nil
+}
+
+// withTTL returns a handle whose writes expire after ttl ("30d"), or a
+// itself if ttl is empty, and a function that closes it.
+func withTTL(a *cheesedb.Agent, ttl string) (*cheesedb.Agent, func(), error) {
+	if ttl == "" {
+		return a, func() {}, nil
+	}
+	d, err := cheesedb.ParseTTL(ttl)
+	if err != nil {
+		return nil, nil, err
+	}
+	h, err := a.TTL(d)
+	if err != nil {
+		return nil, nil, err
+	}
+	return h, func() { h.Close() }, nil
 }
 
 func search(h Host, args []byte) (string, error) {

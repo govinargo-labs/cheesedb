@@ -57,9 +57,14 @@ type Server struct {
 	mux   *http.ServeMux
 
 	mu       sync.Mutex
-	running  int              // requests running now, for /v1/admin/status
-	perAgent map[[32]byte]int // running requests per agent, keyed by the SHA-256 of its token; an entry exists only while its agent has one running
+	running  int                    // requests running now, for /v1/admin/status
+	perAgent map[[32]byte]int       // running requests per agent, keyed by the SHA-256 of its token; an entry exists only while its agent has one running
+	expired  map[[32]byte]time.Time // when each agent last ran Expire (at most once per expireEvery)
 }
+
+// expireEvery is how often a request makes its agent's passed expiries
+// permanent (Agent.Expire). Reads hide expired items at once anyway.
+const expireEvery = time.Minute
 
 // Limits on every request. With MaxPerAgent, they keep one client from
 // starving the others.
@@ -246,6 +251,7 @@ func (s *Server) withAgent(f agentFunc) http.HandlerFunc {
 		}
 		defer a.Close()
 		s.warm.keep(tok)
+		s.expire(key, a)
 		// Cheesedb-Scope and Cheesedb-Cite limit this request to a scope
 		// (Agent.Scope); without them it sees the whole agent. Cite may
 		// repeat, or list scopes separated by commas.
@@ -267,7 +273,42 @@ func (s *Server) withAgent(f agentFunc) http.HandlerFunc {
 			defer h.Close()
 			a = h
 		}
+		// Cheesedb-TTL: what this request writes expires after it ("30d").
+		if ttl := r.Header.Get("Cheesedb-TTL"); ttl != "" {
+			d, err := cheesedb.ParseTTL(ttl)
+			var h *cheesedb.Agent
+			if err == nil {
+				h, err = a.TTL(d)
+			}
+			if err != nil {
+				s.writeErr(w, err)
+				return
+			}
+			defer h.Close()
+			a = h
+		}
 		f(w, r, a)
+	}
+}
+
+// expire runs a.Expire if this agent has not run it for expireEvery. A
+// failure (a clock set back) is logged, not answered: the request goes on,
+// and reads hide expired items anyway.
+func (s *Server) expire(key [32]byte, a *cheesedb.Agent) {
+	s.mu.Lock()
+	due := time.Since(s.expired[key]) >= expireEvery
+	if due {
+		if s.expired == nil {
+			s.expired = map[[32]byte]time.Time{}
+		}
+		s.expired[key] = time.Now()
+	}
+	s.mu.Unlock()
+	if !due {
+		return
+	}
+	if _, err := a.Expire(); err != nil && s.opts.Log != nil {
+		fmt.Fprintf(s.opts.Log, "error: expire: %s\n", withoutPaths(err.Error()))
 	}
 }
 
@@ -348,6 +389,8 @@ func errStatus(err error) (int, string) {
 		return http.StatusConflict, "scope_link"
 	case errors.Is(err, cheesedb.ErrNeedRoot):
 		return http.StatusForbidden, "need_root"
+	case errors.Is(err, cheesedb.ErrClock):
+		return http.StatusConflict, "clock"
 	case errors.Is(err, cheesedb.ErrAgentExists):
 		return http.StatusConflict, "agent_exists"
 	case errors.Is(err, cheesedb.ErrAgentInUse):

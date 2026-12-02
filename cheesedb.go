@@ -42,12 +42,15 @@ import (
 	"fmt"
 	"hash/crc32"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/govinargo-labs/cheesedb/internal/ledger"
 	"github.com/govinargo-labs/cheesedb/internal/logfile"
@@ -74,6 +77,7 @@ const (
 	Strict     = ledger.Strict
 	Untrusted  = ledger.Untrusted
 	Erase      = ledger.Erase
+	Expired    = ledger.Expired
 	KindLot    = record.TypeLot
 	KindMemory = record.TypeMemory
 
@@ -98,6 +102,7 @@ var (
 	ErrRecalled    = ledger.ErrRecalled
 	ErrScopeLink   = ledger.ErrScopeLink
 	ErrScopeExists = ledger.ErrScopeExists
+	ErrClock       = ledger.ErrClock
 
 	// ErrNeedRoot means the call changes the whole agent (Compact, indexes,
 	// scopes), so a handle limited to a scope may not make it.
@@ -498,8 +503,9 @@ type Agent struct {
 	sh     *shared
 	closed atomic.Bool
 
-	scope string   // where it writes, and what it sees; "" = the whole agent
-	cite  []string // scopes it may also read and use as parents
+	scope string        // where it writes, and what it sees; "" = the whole agent
+	cite  []string      // scopes it may also read and use as parents
+	ttl   time.Duration // how long what it writes lasts; 0 = forever
 }
 
 // Scope returns a new handle on the same agent that sees only the scope at
@@ -536,6 +542,27 @@ func (a *Agent) Scope(path string, cite ...string) (*Agent, error) {
 			return nil, fmt.Errorf("%w: %q is not visible to this handle", ErrBadArgument, c)
 		}
 	}
+	return a.derive(func(h *Agent) { h.scope, h.cite = path, slices.Clone(cite) })
+}
+
+// TTL returns a new handle on the same agent, with the same scope, whose
+// AddLot and Remember write items that expire d from the moment they are
+// written. Once an item has expired, it reads as not alive and without its
+// text, and it is gone from Active and Search; a memory built from it
+// expires with it unless another of its legs lives on. Expire then records
+// it for good. The text stays on disk until Compact: to remove something
+// at once, Recall it with Erase. Close it like any handle.
+//
+// ParseTTL reads durations such as "30d" or "12h".
+func (a *Agent) TTL(d time.Duration) (*Agent, error) {
+	if d < time.Second {
+		return nil, fmt.Errorf("%w: a TTL must be at least one second, got %v", ErrBadArgument, d)
+	}
+	return a.derive(func(h *Agent) { h.ttl = d })
+}
+
+// derive returns a new handle on a's agent, a copy of a changed by set.
+func (a *Agent) derive(set func(*Agent)) (*Agent, error) {
 	s := a.s
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -543,7 +570,37 @@ func (a *Agent) Scope(path string, cite ...string) (*Agent, error) {
 		return nil, ErrClosed
 	}
 	a.sh.handles++
-	return &Agent{s: s, key: a.key, sh: a.sh, scope: path, cite: slices.Clone(cite)}, nil
+	h := &Agent{s: s, key: a.key, sh: a.sh, scope: a.scope, cite: a.cite, ttl: a.ttl}
+	set(h)
+	return h, nil
+}
+
+// ParseTTL reads a duration for TTL: a number and a unit, d (days), h, m
+// or s, such as "30d", "12h" or "90m"; Go durations such as "1h30m" work
+// too.
+func ParseTTL(s string) (time.Duration, error) {
+	if days, ok := strings.CutSuffix(s, "d"); ok {
+		n, err := strconv.ParseUint(days, 10, 16)
+		if err == nil && n > 0 {
+			return time.Duration(n) * 24 * time.Hour, nil
+		}
+	} else if d, err := time.ParseDuration(s); err == nil && d > 0 {
+		return d, nil
+	}
+	return 0, fmt.Errorf("%w: TTL %q: use a number and d, h, m or s, such as 30d", ErrBadArgument, s)
+}
+
+// place is where a's writes go and how long they last.
+func (a *Agent) place() (ledger.Place, error) {
+	p := ledger.Place{Scope: a.scope}
+	if a.ttl > 0 {
+		end := time.Now().Add(a.ttl + time.Second - 1).Unix() // rounded up to the second
+		if end > math.MaxUint32 {
+			return p, fmt.Errorf("%w: a TTL of %v ends after 2106", ErrBadArgument, a.ttl)
+		}
+		p.Expires = uint32(end)
+	}
+	return p, nil
 }
 
 // ScopePath returns the scope this handle writes to and sees ("" for the
@@ -633,7 +690,11 @@ func (a *Agent) AddLot(sourceType string, data []byte) (ID, error) {
 	if err != nil {
 		return 0, err
 	}
-	return l.AddLotIn(ledger.Place{Scope: a.scope}, sourceType, data)
+	p, err := a.place()
+	if err != nil {
+		return 0, err
+	}
+	return l.AddLotIn(p, sourceType, data)
 }
 
 // Remember stores a memory with the legs it was learned from, in this
@@ -651,7 +712,27 @@ func (a *Agent) Remember(data []byte, legs ...Leg) (ID, error) {
 			}
 		}
 	}
-	return l.RememberIn(ledger.Place{Scope: a.scope}, data, legs...)
+	p, err := a.place()
+	if err != nil {
+		return 0, err
+	}
+	return l.RememberIn(p, data, legs...)
+}
+
+// Expire makes expiries permanent: every lot and memory whose own expiry
+// has passed is recalled (Fair, reason Expired), with what depended on it
+// alone. Reads hide expired items already; this records it in the log.
+// The text stays until Compact. It returns how many items it recalled. It
+// refuses (ErrClock) while the clock reads earlier than the newest
+// record's time, since a wrong clock would expire the wrong things for
+// good. Run it from time to time: cheesedb serve and the cheesedb command
+// do.
+func (a *Agent) Expire() (int, error) {
+	l, err := a.root()
+	if err != nil {
+		return 0, err
+	}
+	return l.Expire()
 }
 
 // Recall recalls a lot or memory and returns the memories that died (for

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/govinargo-labs/cheesedb"
 )
@@ -21,7 +22,7 @@ func withScopeHome(t *testing.T) {
 	if err := setDirs(); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { scopeFlag, citeFlags = "", nil })
+	t.Cleanup(func() { scopeFlag, citeFlags, ttlFlag = "", nil, "" })
 }
 
 // TestScopeCommandLine: --scope puts writes into a scope and limits what
@@ -120,4 +121,83 @@ func TestScopeMCP(t *testing.T) {
 	if got := sess.tool("4", "remember", `{"text":"x","legs":[[3]]}`); strings.HasPrefix(got, "memory ") {
 		t.Errorf("remember from globex's lot was accepted: %q", got)
 	}
+}
+
+// TestTTLCommandLine: --ttl makes what a command writes expire; once the
+// time has passed it is hidden at once, and the next command records the
+// expiry for good (a RECALL with reason Expired), with what depended on
+// it alone. A bad --ttl is refused before anything is written.
+func TestTTLCommandLine(t *testing.T) {
+	withScopeHome(t)
+	for _, line := range [][]string{
+		{"agent", "create", "bot"},
+		{"lot", "bot", "--ttl", "1s", "chat", "the door code is 4321"}, // 1
+		{"remember", "bot", "door code 4321", "1"},                     // 2, dies with 1
+		{"lot", "bot", "note", "keep me"},                              // 3
+	} {
+		if err := cli(t, line...); err != nil {
+			t.Fatalf("%q: %v", line, err)
+		}
+	}
+	if err := cli(t, "lot", "bot", "--ttl", "1y", "x", "y"); !errors.Is(err, cheesedb.ErrBadArgument) {
+		t.Fatalf("--ttl 1y: %v, want ErrBadArgument", err)
+	}
+	time.Sleep(2100 * time.Millisecond)
+
+	scopeFlag, citeFlags, ttlFlag = "", nil, ""
+	s, a, err := openAgent(dataDir, "bot") // runs Expire first, as every command does
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	defer a.Close()
+	for id, alive := range map[cheesedb.ID]bool{1: false, 2: false, 3: true} {
+		if it, err := a.Get(id); err != nil || it.Alive != alive {
+			t.Errorf("Get(%d) = alive %v, %v; want %v", id, it.Alive, err, alive)
+		}
+	}
+	if it, _ := a.Get(1); it.Expired {
+		t.Error("lot 1 is only hidden: the command did not record its expiry")
+	}
+	if n, err := a.Expire(); err != nil || n != 0 {
+		t.Errorf("Expire after the command's: %d, %v; want nothing left", n, err)
+	}
+}
+
+// TestTTLMCP: the model can give remember and add_lot a ttl.
+func TestTTLMCP(t *testing.T) {
+	withScopeHome(t)
+	if err := cli(t, "agent", "create", "bot"); err != nil {
+		t.Fatal(err)
+	}
+	open := func() (*cheesedb.Store, *cheesedb.Agent, error) { return openAgent(dataDir, "bot") }
+	sess := startSession(t, host(open, nil))
+	if got := sess.tool("1", "add_lot", `{"source_type":"chat","text":"hi","ttl":"30d"}`); got != "lot 1" {
+		t.Fatalf("add_lot = %q", got)
+	}
+	if got := sess.tool("2", "remember", `{"text":"said hi","legs":[[1]],"ttl":"12h"}`); got != "memory 2" {
+		t.Fatalf("remember = %q", got)
+	}
+	if got := sess.tool("3", "remember", `{"text":"x","legs":[[1]],"ttl":"soon"}`); strings.HasPrefix(got, "memory") {
+		t.Fatalf("a bad ttl was accepted: %q", got)
+	}
+	s, a, err := openAgent(dataDir, "bot")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	defer a.Close()
+	lot, mem := must(a.Get(1)), must(a.Get(2))
+	day := time.Now().Add(30 * 24 * time.Hour).Unix()
+	half := time.Now().Add(12 * time.Hour).Unix()
+	if lot.Expires < day-5 || lot.Expires > day+5 || mem.Expires < half-5 || mem.Expires > half+5 {
+		t.Fatalf("expires lot %d, memory %d; want about %d and %d", lot.Expires, mem.Expires, day, half)
+	}
+}
+
+func must[T any](v T, err error) T {
+	if err != nil {
+		panic(err)
+	}
+	return v
 }

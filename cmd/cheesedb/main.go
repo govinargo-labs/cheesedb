@@ -135,6 +135,13 @@ Scopes (parts of one agent, e.g. one per customer)
                                               below it and the cited ones (read only);
                                               also for mcp: cheesedb --scope acme mcp bot
 
+Expiry
+  cheesedb <command> <agent> --ttl 30d ...    what the command writes is forgotten after
+                                              30 days (d, h, m or s): hidden at once, made
+                                              permanent by the next command or by expire;
+                                              the text stays on disk until compact
+  cheesedb expire <agent>                     record every expiry that has passed
+
 Checking
   cheesedb verify <agent>                     check the whole log, print the head fingerprint
   cheesedb version                            print the version of this command
@@ -192,17 +199,18 @@ func setDirs() error {
 var (
 	scopeFlag string
 	citeFlags []string
+	ttlFlag   string // --ttl: what the command writes expires after this long
 )
 
 // takeScopeFlags removes "--scope <path>" and "--cite <path>" (each also
 // as --flag=path; --cite may repeat) from args, wherever they are, and
 // sets scopeFlag and citeFlags.
 func takeScopeFlags(args []string) ([]string, error) {
-	scopeFlag, citeFlags = "", nil
+	scopeFlag, citeFlags, ttlFlag = "", nil, ""
 	var rest []string
 	for i := 0; i < len(args); i++ {
 		name, val, hasVal := strings.Cut(args[i], "=")
-		if name != "--scope" && name != "--cite" {
+		if name != "--scope" && name != "--cite" && name != "--ttl" {
 			rest = append(rest, args[i])
 			continue
 		}
@@ -213,9 +221,12 @@ func takeScopeFlags(args []string) ([]string, error) {
 			i++
 			val = args[i]
 		}
-		if name == "--scope" {
+		switch name {
+		case "--scope":
 			scopeFlag = val
-		} else {
+		case "--ttl":
+			ttlFlag = val
+		default:
 			citeFlags = append(citeFlags, val)
 		}
 	}
@@ -227,14 +238,14 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
-	scoped := scopeFlag != "" || len(citeFlags) > 0
+	scoped := scopeFlag != "" || len(citeFlags) > 0 || ttlFlag != ""
 	if len(args) == 0 || args[0] == "help" || args[0] == "-h" {
 		fmt.Print(usage)
 		return nil
 	}
 	cmd, args := args[0], args[1:]
 	if scoped && (cmd == "serve" || cmd == "demo" || cmd == "agent") {
-		return fmt.Errorf("%s does not take --scope or --cite", cmd)
+		return fmt.Errorf("%s does not take --scope, --cite or --ttl", cmd)
 	}
 	need := func(n int) error {
 		if len(args) < n {
@@ -348,6 +359,12 @@ func run(args []string) error {
 			return errors.New("recall needs <agent> <id> fair|strict untrusted|erase")
 		}
 		return recall(a, args[0], args[1], args[2])
+	case "expire":
+		n, err := a.Expire()
+		if err == nil {
+			fmt.Println("recorded", n, "expired item(s); their text stays until `compact`")
+		}
+		return err
 	case "compact":
 		n, err := a.Compact()
 		if err == nil {
@@ -421,8 +438,27 @@ func openAgent(dir, name string) (*cheesedb.Store, *cheesedb.Agent, error) {
 		s.Close()
 		return nil, nil, err
 	}
+	// Make expiries that have passed permanent before anything else, as
+	// the server does every minute. Reads hide expired items anyway, so a
+	// failure here (a clock set back) is only a note.
+	if _, err := a.Expire(); err != nil {
+		fmt.Fprintln(os.Stderr, "note: expired items not recorded yet:", err)
+	}
 	if scopeFlag != "" || len(citeFlags) > 0 {
 		h, err := a.Scope(scopeFlag, citeFlags...)
+		a.Close()
+		if err != nil {
+			s.Close()
+			return nil, nil, err
+		}
+		a = h
+	}
+	if ttlFlag != "" {
+		d, err := cheesedb.ParseTTL(ttlFlag)
+		var h *cheesedb.Agent
+		if err == nil {
+			h, err = a.TTL(d)
+		}
 		a.Close()
 		if err != nil {
 			s.Close()

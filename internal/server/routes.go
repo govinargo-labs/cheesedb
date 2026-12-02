@@ -39,6 +39,7 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /v1/recall", s.withAgent(s.recall))
 	m.HandleFunc("POST /v1/recall/preview", s.withAgent(s.wouldRecall))
 	m.HandleFunc("POST /v1/compact", s.withAgent(s.compact))
+	m.HandleFunc("POST /v1/expire", s.withAgent(s.expireNow))
 	m.HandleFunc("POST /v1/verify", s.withAgent(s.verify))
 	m.HandleFunc("GET /v1/report", s.withAgent(s.report))
 	m.HandleFunc("POST /v1/scopes", s.withAgent(s.createScope))
@@ -154,6 +155,9 @@ func (s *Server) get(w http.ResponseWriter, r *http.Request, a *cheesedb.Agent) 
 	if it.Expires != 0 {
 		out["expires"] = it.Expires
 	}
+	if it.Expired {
+		out["expired"] = true
+	}
 	if it.Data != nil {
 		if utf8.Valid(it.Data) {
 			out["text"] = string(it.Data)
@@ -162,6 +166,17 @@ func (s *Server) get(w http.ResponseWriter, r *http.Request, a *cheesedb.Agent) 
 		}
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// expireNow records every expiry that has passed (Agent.Expire), without
+// waiting for the once-a-minute run.
+func (s *Server) expireNow(w http.ResponseWriter, r *http.Request, a *cheesedb.Agent) {
+	n, err := a.Expire()
+	if err != nil {
+		s.writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"expired": n})
 }
 
 // createScope creates a scope: {"path": "acme", "kind": "tenant"}, kind

@@ -11,8 +11,10 @@ package ledger
 import (
 	"errors"
 	"fmt"
+	"math"
 	"path/filepath"
 	"sync"
+	"time"
 
 	"github.com/govinargo-labs/cheesedb/internal/logfile"
 	"github.com/govinargo-labs/cheesedb/internal/record"
@@ -41,9 +43,17 @@ type Reason uint8
 const (
 	Untrusted Reason = 1 // the source was wrong or poisoned
 	Erase     Reason = 2 // the content must be erased (redaction)
+	Expired   Reason = 3 // its expiry passed (Expire); the content stays until Compact
 )
 
-func (r Reason) valid() bool { return r == Untrusted || r == Erase }
+func (r Reason) valid() bool { return r >= Untrusted && r <= Expired }
+
+// now is the clock reads and Expire use; tests replace it. Replay never
+// reads it.
+var now = time.Now
+
+// nowSec is now in unix seconds, as expiries are stored.
+func nowSec() uint32 { return uint32(min(max(now().Unix(), 1), math.MaxUint32)) }
 
 var (
 	ErrUnknownID   = errors.New("ledger: no lot or memory with this id")
@@ -63,6 +73,7 @@ type Item struct {
 	Redacted bool   // the content was erased from disk (Erase or Compact)
 	Scope    string // its scope's path, "" for the root
 	Expires  int64  // effective expiry in unix seconds (see Place), 0 = never
+	Expired  bool   // Expires has passed: the item reads as not alive and without its text
 	Written  int64  // when it was written, unix milliseconds
 }
 
@@ -264,7 +275,7 @@ func (l *Ledger) RememberIn(p Place, data []byte, legs ...Leg) (ID, error) {
 	}
 	l.write.Lock()
 	defer l.write.Unlock()
-	if err := l.st.checkParents(legs); err != nil {
+	if err := l.st.checkParents(legs, nowSec()); err != nil {
 		return 0, err
 	}
 	w, err := l.st.plan(names, Plain)
@@ -414,6 +425,88 @@ func (l *Ledger) Recall(target ID, m Mode, r Reason) ([]ID, error) {
 	return removed, nil
 }
 
+// ErrClock means Expire was asked to run while the clock reads earlier
+// than the newest record's write time: the clock was set back, or was
+// wrong when that record was written. Making expiries permanent with a
+// wrong clock cannot be undone, so Expire waits until the clock is past it.
+var ErrClock = errors.New("ledger: the clock is earlier than the newest record")
+
+// Expire makes expiries permanent: every lot and memory whose own expiry
+// has passed is recalled (Fair, reason Expired), which also removes what
+// depended on it alone. Reads already hide expired items; this records
+// it, so replay, which never reads the clock, agrees. Content stays on
+// disk until Compact, as for an Untrusted recall. It returns how many
+// items it recalled.
+//
+// The expiry it acts on is read back from each item's record, not taken
+// from memory, so a forged snapshot cannot make it recall live data.
+func (l *Ledger) Expire() (int, error) {
+	l.write.Lock()
+	defer l.write.Unlock()
+	if l.stateErr != nil {
+		return 0, l.stateErr
+	}
+	nowS := nowSec()
+	if n := len(l.st.nodes); n > 0 {
+		last, err := l.log.Read(uint64(n))
+		if err != nil {
+			return 0, err
+		}
+		if now().UnixMilli() < last.Written {
+			return 0, fmt.Errorf("%w (record %d was written at %s)", ErrClock, n, time.UnixMilli(last.Written).UTC().Format(time.RFC3339))
+		}
+	}
+	if !l.st.expiring {
+		return 0, nil
+	}
+	// In id order, so a lot is recalled before the memories built on it,
+	// which its recall may already remove.
+	var targets []ID
+	for i := range l.st.nodes {
+		n := &l.st.nodes[i]
+		if (n.kind != record.TypeLot && n.kind != record.TypeMemory) || n.dead || !n.expiredAt(nowS) {
+			continue
+		}
+		r, err := l.log.Read(uint64(i + 1))
+		if err != nil {
+			return 0, err
+		}
+		var own place
+		if n.kind == record.TypeLot {
+			own, _, err = decodeLot(r.Structure, ID(i+1))
+		} else {
+			own, _, err = decodeMemory(r.Structure, ID(i+1))
+		}
+		if err != nil {
+			return 0, err
+		}
+		// Only its own expiry: one that expires through its parents dies
+		// when they are recalled.
+		if own.expires != 0 && own.expires <= nowS {
+			targets = append(targets, ID(i+1))
+		}
+	}
+	done := 0
+	for _, t := range targets {
+		if l.st.node(t).dead {
+			continue // an earlier one's recall reached it
+		}
+		id, err := l.log.AppendBatch([]logfile.Entry{{Type: record.TypeRecall, Structure: encodeRecall(t, Fair, Expired)}})
+		if err != nil {
+			return done, err
+		}
+		l.mu.Lock()
+		removed, err := l.st.recall(ID(id), t, Fair)
+		l.mu.Unlock()
+		if err != nil {
+			return done, l.stateBehind(err)
+		}
+		l.forgetVectors(t, removed)
+		done++
+	}
+	return done, nil
+}
+
 // WouldRecall returns the memories Recall(target, m, ...) would remove if
 // it ran now, without recalling or writing anything. Another write can
 // change the answer before a Recall that follows, so Recall's own result
@@ -512,6 +605,9 @@ func (l *Ledger) Get(id ID) (Item, error) {
 		n := l.st.node(id)
 		it = Item{ID: id, Kind: n.kind, Alive: !n.dead, Redacted: n.redacted,
 			Scope: l.st.path(ID(n.scope)), Expires: int64(n.expires)}
+		if !n.dead && n.expiredAt(nowSec()) {
+			it.Alive, it.Expired = false, true
+		}
 	}
 	l.mu.RUnlock()
 	if !ok {
@@ -522,7 +618,9 @@ func (l *Ledger) Get(id ID) (Item, error) {
 	if err != nil {
 		return Item{}, err
 	}
-	it.Data = r.Data()
+	if !it.Expired {
+		it.Data = r.Data()
+	}
 	it.Written = r.Written
 	return it, nil
 }

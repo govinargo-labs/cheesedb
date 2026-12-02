@@ -269,6 +269,7 @@ func decodeState(b []byte) (state, error) {
 		n.dead = flags[i]&snapDead != 0
 		n.redacted = flags[i]&snapRedacted != 0
 		n.scope, n.expires = scopes[i], expires[i]
+		s.expiring = s.expiring || n.expires != 0
 		if c := int(nChildren[i]); c > 0 {
 			n.children, childArena = childArena[:0:c], childArena[c:]
 		}

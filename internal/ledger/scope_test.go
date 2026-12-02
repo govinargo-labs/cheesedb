@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/govinargo-labs/cheesedb/internal/logfile"
 	"github.com/govinargo-labs/cheesedb/internal/record"
@@ -196,6 +197,7 @@ func scopeOf(l *Ledger, path string) (ID, error) {
 // TestEffectiveExpiry: a memory lasts while any leg does, and a leg while
 // all its parents do; its own expiry can only make it shorter.
 func TestEffectiveExpiry(t *testing.T) {
+	setNow(t, 50) // before every expiry below
 	l := mustOpen(t, t.TempDir())
 	defer l.Close()
 	lot := func(exp uint32) ID { return must(l.AddLotIn(Place{Expires: exp}, "x", nil)) }
@@ -449,4 +451,11 @@ func TestSearchInPlaces(t *testing.T) {
 	if _, err := l.Search("default", vecFor(1), 3, "Acme"); !errors.Is(err, ErrBadArgument) {
 		t.Errorf("bad path: got %v, want ErrBadArgument", err)
 	}
+}
+
+// setNow sets the ledger's clock to unix second sec for one test.
+func setNow(t *testing.T, sec int64) {
+	t.Helper()
+	now = func() time.Time { return time.Unix(sec, 0) }
+	t.Cleanup(func() { now = time.Now })
 }

@@ -307,6 +307,8 @@ Design: [ARCHITECTURE.md](ARCHITECTURE.md). Security: [THREAT_MODEL.md](THREAT_M
 
 Read these before relying on cheesedb.
 
+> **Important: expiry hides; it does not erase.** When a memory's time runs out (`--ttl`, `Agent.TTL`), it disappears at once from search, lists and answers, and the next command (or `cheesedb serve`, once a minute) records it as expired. Its text stays on disk until you run `compact`. If something must be gone from disk now, recall it with erase: `cheesedb recall <agent> <id> fair erase`.
+
 **Security**
 - **Tamper-evident, not tamper-proof (v1).** Anyone who can write the files can:
   - change a record and rebuild every hash after it;

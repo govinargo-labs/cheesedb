@@ -5,6 +5,7 @@ import (
 	"math/rand/v2"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/govinargo-labs/cheesedb"
 )
@@ -181,5 +182,43 @@ func TestScopedHandleClose(t *testing.T) {
 	}
 	if _, err := root.AddLot("x", nil); err != nil {
 		t.Errorf("the root handle after closing a scoped one: %v", err)
+	}
+}
+
+// TestTTLHandle: a TTL handle's writes carry an expiry; it combines with
+// a scope; ParseTTL reads days, hours and Go durations and refuses the
+// rest; Expire needs the whole-agent handle.
+func TestTTLHandle(t *testing.T) {
+	root := openRoot(t)
+	d := must(cheesedb.ParseTTL("30d"))
+	h := must(scoped(t, root, "acme").TTL(d))
+	defer h.Close()
+	id := must(h.AddLot("x", []byte("short-lived")))
+	it := must(root.Get(id))
+	want := time.Now().Add(d).Unix()
+	if it.Scope != "acme" || it.Expires < want-5 || it.Expires > want+5 {
+		t.Fatalf("Get = scope %q, expires %d; want acme and about %d", it.Scope, it.Expires, want)
+	}
+	if it := must(root.Get(must(root.AddLot("x", nil)))); it.Expires != 0 {
+		t.Errorf("the root handle's write expires at %d, want never", it.Expires)
+	}
+	for in, want := range map[string]time.Duration{"30d": 30 * 24 * time.Hour, "12h": 12 * time.Hour, "90m": 90 * time.Minute, "1h30m": 90 * time.Minute} {
+		if got, err := cheesedb.ParseTTL(in); err != nil || got != want {
+			t.Errorf("ParseTTL(%q) = %v, %v; want %v", in, got, err, want)
+		}
+	}
+	for _, in := range []string{"", "0d", "-1h", "d", "1y", "forever"} {
+		if _, err := cheesedb.ParseTTL(in); !errors.Is(err, cheesedb.ErrBadArgument) {
+			t.Errorf("ParseTTL(%q): %v, want ErrBadArgument", in, err)
+		}
+	}
+	if _, err := root.TTL(time.Millisecond); !errors.Is(err, cheesedb.ErrBadArgument) {
+		t.Errorf("TTL of 1ms: %v, want ErrBadArgument", err)
+	}
+	if _, err := h.Expire(); !errors.Is(err, cheesedb.ErrNeedRoot) {
+		t.Errorf("Expire on a scoped handle: %v, want ErrNeedRoot", err)
+	}
+	if n, err := root.Expire(); err != nil || n != 0 {
+		t.Errorf("Expire with nothing expired: %d, %v", n, err)
 	}
 }

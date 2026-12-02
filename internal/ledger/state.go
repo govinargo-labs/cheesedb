@@ -28,6 +28,10 @@ type state struct {
 	// scope is 0 and is in neither map.
 	scopes map[ID]scopeNode
 	names  map[scopeKey]ID // (parent, name) -> scope; erased names are not in it
+
+	// expiring is set once any lot or memory has an expiry, so reads of an
+	// agent without any skip the expiry check altogether.
+	expiring bool
 }
 
 type node struct {
@@ -72,6 +76,10 @@ type childRef struct {
 }
 
 func (s *state) node(id ID) *node { return &s.nodes[id-1] }
+
+// expiredAt reports whether n has expired at now (unix seconds). The state
+// never reads the clock: live calls pass the time in, replay passes none.
+func (n *node) expiredAt(now uint32) bool { return n.expires != 0 && n.expires <= now }
 
 // isScope reports whether sc names a scope: 0 (the root) or a SCOPE record.
 func (s *state) isScope(sc ID) bool {
@@ -183,10 +191,11 @@ func (s *state) findScope(names []string) (ID, int) {
 }
 
 // inPlaces returns, by record id, which records are lots or memories in
-// the scopes at paths or below them. Paths that do not exist match
-// nothing. It looks at each scope once (walking up to the root, at most
-// maxScopeDepth steps) and at each node once.
-func (s *state) inPlaces(paths [][]string) []bool {
+// the scopes at paths or below them (anywhere, if all is set) that have
+// not expired at now. Paths that do not exist match nothing. It looks at
+// each scope once (walking up to the root, at most maxScopeDepth steps)
+// and at each node once.
+func (s *state) inPlaces(paths [][]string, all bool, now uint32) []bool {
 	want := map[ID]bool{}
 	for _, names := range paths {
 		if sc, found := s.findScope(names); found == len(names) {
@@ -205,7 +214,7 @@ func (s *state) inPlaces(paths [][]string) []bool {
 	in := make([]bool, len(s.nodes)+1)
 	for i := range s.nodes {
 		n := &s.nodes[i]
-		if (n.kind == record.TypeLot || n.kind == record.TypeMemory) && n.scope != 0 && under[ID(n.scope)] {
+		if (n.kind == record.TypeLot || n.kind == record.TypeMemory) && (all || n.scope != 0 && under[ID(n.scope)]) && !n.expiredAt(now) {
 			in[i+1] = true
 		}
 	}
@@ -357,8 +366,10 @@ func (s *state) isLotOrMemory(id ID) bool {
 }
 
 // checkParents enforces Remember's rules on legs canonicalLegs has already
-// shaped: every parent is an existing lot or memory, and alive.
-func (s *state) checkParents(legs []Leg) error {
+// shaped: every parent is an existing lot or memory, alive, and not
+// expired at now (0 for replay, which never looks at the clock: an expiry
+// only becomes permanent through a RECALL record).
+func (s *state) checkParents(legs []Leg, now uint32) error {
 	for _, leg := range legs {
 		for _, p := range leg {
 			if !s.isLotOrMemory(p) {
@@ -366,6 +377,9 @@ func (s *state) checkParents(legs []Leg) error {
 			}
 			if s.node(p).dead {
 				return fmt.Errorf("%w: parent %d", ErrDeadParent, p)
+			}
+			if now != 0 && s.node(p).expiredAt(now) {
+				return fmt.Errorf("%w: parent %d has expired", ErrDeadParent, p)
 			}
 		}
 	}
@@ -389,6 +403,7 @@ func (s *state) addLot(id ID, pl place) error {
 		return fmt.Errorf("%w: lot %d is in %d, which is not a scope", errMalformed, id, pl.scope)
 	}
 	s.nodes = append(s.nodes, node{kind: record.TypeLot, scope: uint32(pl.scope), expires: pl.expires})
+	s.expiring = s.expiring || pl.expires != 0
 	return nil
 }
 
@@ -405,6 +420,7 @@ func (s *state) addMemory(id ID, pl place, legs []Leg) error {
 	}
 	n := node{kind: record.TypeMemory, scope: uint32(pl.scope), legs: make([]leg, len(legs)), aliveLegs: uint32(len(legs)),
 		expires: s.expiry(pl.expires, legs)}
+	s.expiring = s.expiring || n.expires != 0
 	for i, ps := range legs {
 		n.legs[i] = leg{parents: ps}
 		for _, p := range ps {
@@ -653,7 +669,7 @@ func (s *state) apply(r *record.Record) error {
 		// Live writes check parents and append under one lock, so a valid
 		// log never holds a memory whose parent was already dead, or one
 		// in a scope that may not depend on it.
-		if err := s.checkParents(legs); err != nil {
+		if err := s.checkParents(legs, 0); err != nil {
 			return fmt.Errorf("%w: memory %d: %v", errMalformed, id, err)
 		}
 		if s.isScope(pl.scope) {

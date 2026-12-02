@@ -655,24 +655,26 @@ func (l *Ledger) Search(name string, query []float32, k int, places ...string) (
 // places is empty or holds the root. The filter is built once, from the
 // state as it is now; items written after that are not returned by this
 // search.
+//
+// The filter also leaves out what has expired by now, so an expired item is
+// gone from searches and lists at once, before Expire records it.
 func (l *Ledger) keepIn(places []string) (func(target uint64) bool, error) {
-	if len(places) == 0 {
-		return nil, nil
-	}
-	paths := make([][]string, len(places))
-	for i, p := range places {
+	all := len(places) == 0
+	paths := make([][]string, 0, len(places))
+	for _, p := range places {
 		names, err := splitScope(p)
 		if err != nil {
 			return nil, err
 		}
-		if len(names) == 0 {
-			return nil, nil // the root: everything
-		}
-		paths[i] = names
+		all = all || len(names) == 0 // the root: everything
+		paths = append(paths, names)
 	}
 	l.mu.RLock()
-	in := l.st.inPlaces(paths)
-	l.mu.RUnlock()
+	defer l.mu.RUnlock()
+	if all && !l.st.expiring {
+		return nil, nil
+	}
+	in := l.st.inPlaces(paths, all, nowSec())
 	return func(t uint64) bool { return t < uint64(len(in)) && in[t] }, nil
 }
 

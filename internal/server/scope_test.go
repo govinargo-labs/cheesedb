@@ -3,6 +3,7 @@ package server
 import (
 	"strconv"
 	"testing"
+	"time"
 )
 
 // TestScopes: the Cheesedb-Scope and Cheesedb-Cite headers limit a
@@ -52,3 +53,21 @@ func TestScopes(t *testing.T) {
 }
 
 func itoa(n uint64) string { return strconv.FormatUint(n, 10) }
+
+// TestTTLHeader: Cheesedb-TTL makes what a request writes expire; a bad
+// one is refused; POST /v1/expire needs the whole agent.
+func TestTTLHeader(t *testing.T) {
+	e := newEnv(t, Options{})
+	tok := e.agent("bot")
+	id := e.ok(e.req("POST", "/v1/lots", tok, `{"source_type":"chat","text":"hi"}`, "Cheesedb-TTL", "30d")).num("id")
+	got := e.ok(e.req("GET", "/v1/items/"+itoa(id), tok, ""))
+	want := float64(time.Now().Add(30 * 24 * time.Hour).Unix())
+	if exp, _ := got.body["expires"].(float64); exp < want-5 || exp > want+5 {
+		t.Errorf("expires = %v, want about %v", got.body["expires"], want)
+	}
+	e.want(e.req("POST", "/v1/lots", tok, `{"source_type":"chat","text":"hi"}`, "Cheesedb-TTL", "soon"), 400, "bad_request")
+	e.want(e.req("POST", "/v1/expire", tok, "", "Cheesedb-Scope", "acme"), 403, "need_root")
+	if n := e.ok(e.req("POST", "/v1/expire", tok, "")).num("expired"); n != 0 {
+		t.Errorf("expired %d, want 0", n)
+	}
+}
