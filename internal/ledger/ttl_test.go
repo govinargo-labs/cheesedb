@@ -163,3 +163,42 @@ func TestExpireReadsTheLog(t *testing.T) {
 		t.Fatal("Expire wrote a RECALL")
 	}
 }
+
+// TestExpireMany: more expired items than one batch holds are all
+// recalled, one RECALL each, and replay agrees.
+func TestExpireMany(t *testing.T) {
+	expireBatch = 10
+	t.Cleanup(func() { expireBatch = 1000 })
+	t0 := time.Now().Unix() + 1000
+	setNow(t, t0)
+	dir := t.TempDir()
+	l := mustOpen(t, dir)
+	n := 2*expireBatch + 7
+	for range n {
+		must(l.AddLotIn(Place{Expires: uint32(t0 + 10)}, "chat", []byte("old chat line")))
+	}
+	keep := must(l.AddLot("doc", []byte("kept")))
+	before := len(l.st.nodes)
+	setNow(t, t0+20)
+	if k := must(l.Expire()); k != n {
+		t.Fatalf("Expire recalled %d, want %d", k, n)
+	}
+	if got := len(l.st.nodes) - before; got != n {
+		t.Errorf("Expire wrote %d records, want %d", got, n)
+	}
+	for id := ID(1); id <= ID(n); id++ {
+		if !l.st.node(id).dead {
+			t.Fatalf("lot %d is alive after Expire", id)
+		}
+	}
+	if l.st.node(keep).dead {
+		t.Error("a lot without an expiry died")
+	}
+	live := l.st
+	closeNoSnapshot(l)
+	l = mustOpen(t, dir)
+	defer l.Close()
+	if !reflect.DeepEqual(l.st, live) {
+		t.Fatal("replayed state differs from the live one")
+	}
+}

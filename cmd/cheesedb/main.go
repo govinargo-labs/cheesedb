@@ -79,6 +79,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/govinargo-labs/cheesedb"
 )
@@ -306,8 +307,12 @@ func run(args []string) error {
 	}
 	defer s.Close()
 	defer a.Close()
-	if rep := a.Report(); rep.DroppedBytes > 0 || rep.ResumedRollover || rep.FinishedErase > 0 || rep.UnfinishedErase > 0 {
+	if rep := a.Report(); rep.Notable() {
 		fmt.Printf("note: opening found %+v\n", rep)
+	}
+	if rep := a.Report(); rep.ClockAhead > 0 {
+		fmt.Printf("note: the newest record was written %s ahead of this computer's clock; until the clock passes it, new records carry that time and expire waits\n",
+			rep.ClockAhead.Round(time.Second))
 	}
 	name, args := args[0], args[1:]
 

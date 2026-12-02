@@ -41,7 +41,7 @@ func mcpCommand(name string) error {
 	open := func() (*cheesedb.Store, *cheesedb.Agent, error) {
 		s, a, err := openAgent(dataDir, name)
 		if err == nil {
-			if rep := a.Report(); rep.DroppedBytes > 0 || rep.ResumedRollover || rep.FinishedErase > 0 || rep.UnfinishedErase > 0 {
+			if rep := a.Report(); rep.Notable() {
 				fmt.Fprintf(os.Stderr, "cheesedb: opening found %+v\n", rep)
 			}
 		}

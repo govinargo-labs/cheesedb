@@ -118,6 +118,28 @@ type Report struct {
 	// by the ledger).
 	UnfinishedErase int
 	EraseErr        error
+
+	// ClockAhead is how far the newest record's write time is past the
+	// clock now, when that is more than a minute: the clock was ahead when
+	// it was written, or is behind now. Until the clock passes that time,
+	// new records carry it instead of the real time (write times never go
+	// down), and the ledger's Expire refuses to run.
+	ClockAhead time.Duration
+}
+
+// clockSlack is how far the newest record may be ahead of the clock
+// before Report.ClockAhead mentions it: clocks on one machine drift a
+// little, and NTP may step them back by a few milliseconds.
+const clockSlack = time.Minute
+
+// openNow is the clock OpenAt compares with; tests replace it. It is not
+// now, so tests that script now's answers count only commits.
+var openNow = time.Now
+
+// Notable reports whether opening found anything a person should be
+// told about.
+func (r Report) Notable() bool {
+	return r.DroppedBytes > 0 || r.ResumedRollover || r.FinishedErase > 0 || r.UnfinishedErase > 0 || r.ClockAhead > 0
 }
 
 // pos is where a record lives: segment number (1-based, as in the file
@@ -252,6 +274,9 @@ func open(dir string, opts Options, p *Position, fn func(*record.Record) error) 
 	if err != nil {
 		l.closeFiles()
 		return nil, rep, err
+	}
+	if ahead := time.Duration(l.lastWritten-openNow().UnixMilli()) * time.Millisecond; ahead > clockSlack {
+		rep.ClockAhead = ahead
 	}
 	go l.commitLoop()
 	return l, rep, nil

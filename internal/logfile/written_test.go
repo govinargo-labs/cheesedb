@@ -137,3 +137,30 @@ func TestWrittenAfterOpenAt(t *testing.T) {
 		t.Fatalf("record %d written %d (%v), want 9000", id, r.Written, err)
 	}
 }
+
+// TestClockAhead: a record written while the clock was two hours ahead is
+// reported when the clock is right again; within a minute it is not.
+func TestClockAhead(t *testing.T) {
+	const hour = int64(time.Hour / time.Millisecond)
+	setClock(t, 10*hour+2*hour) // writing, two hours ahead
+	dir := t.TempDir()
+	writeLog(t, dir, Options{}, "A")
+
+	setOpenClock := func(ms int64) {
+		openNow = func() time.Time { return time.UnixMilli(ms) }
+		t.Cleanup(func() { openNow = time.Now })
+	}
+	setOpenClock(10 * hour) // the real time
+	l, rep, _ := mustOpen(t, dir, Options{})
+	l.Close()
+	if rep.ClockAhead != 2*time.Hour || !rep.Notable() {
+		t.Errorf("ClockAhead = %v (notable %v), want 2h", rep.ClockAhead, rep.Notable())
+	}
+
+	setOpenClock(12*hour - 30_000) // 30 s behind: normal drift
+	l, rep, _ = mustOpen(t, dir, Options{})
+	l.Close()
+	if rep.ClockAhead != 0 || rep.Notable() {
+		t.Errorf("30 s: ClockAhead = %v, want 0", rep.ClockAhead)
+	}
+}

@@ -358,6 +358,9 @@ func reportJSON(rep cheesedb.Report) map[string]any {
 		"finished_erase":   rep.FinishedErase,
 		"unfinished_erase": rep.UnfinishedErase,
 	}
+	if rep.ClockAhead > 0 {
+		out["clock_ahead_ms"] = rep.ClockAhead.Milliseconds()
+	}
 	if rep.EraseErr != nil {
 		out["erase_error"] = withoutPaths(rep.EraseErr.Error())
 	}

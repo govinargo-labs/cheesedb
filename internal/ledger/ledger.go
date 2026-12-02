@@ -567,26 +567,51 @@ func (l *Ledger) Expire() (int, error) {
 			targets = append(targets, ID(i+1))
 		}
 	}
-	done := 0
+	// Leave out targets an earlier target's recall removes anyway (a
+	// memory that expired with its source), so each RECALL does something.
+	doomed := map[ID]bool{}
+	var todo []ID
 	for _, t := range targets {
-		if l.st.node(t).dead {
-			continue // an earlier one's recall reached it
+		if doomed[t] {
+			continue
 		}
-		id, err := l.log.AppendBatch([]logfile.Entry{{Type: record.TypeRecall, Structure: encodeRecall(t, Fair, Expired)}})
+		todo = append(todo, t)
+		for _, id := range l.st.wouldRemove(t, Fair) {
+			doomed[id] = true
+		}
+	}
+	// Many RECALLs per write and fsync: thousands of items expiring at
+	// once (a day's chat logs) would otherwise take one fsync each.
+	done := 0
+	for len(todo) > 0 {
+		chunk := todo[:min(len(todo), expireBatch)]
+		todo = todo[len(chunk):]
+		entries := make([]logfile.Entry, len(chunk))
+		for i, t := range chunk {
+			entries[i] = logfile.Entry{Type: record.TypeRecall, Structure: encodeRecall(t, Fair, Expired)}
+		}
+		first, err := l.log.AppendBatch(entries)
 		if err != nil {
 			return done, err
 		}
-		l.mu.Lock()
-		removed, err := l.st.recall(ID(id), t, Fair)
-		l.mu.Unlock()
-		if err != nil {
-			return done, l.stateBehind(err)
+		for i, t := range chunk {
+			l.mu.Lock()
+			removed, err := l.st.recall(ID(first)+ID(i), t, Fair)
+			l.mu.Unlock()
+			if err != nil {
+				return done, l.stateBehind(err)
+			}
+			l.forgetVectors(t, removed)
+			done++
 		}
-		l.forgetVectors(t, removed)
-		done++
 	}
 	return done, nil
 }
+
+// expireBatch is how many RECALL records Expire writes per batch. One is
+// about 200 bytes, so a batch stays far below MaxBatchBytes. A variable
+// so tests can cross batches without writing thousands of lots.
+var expireBatch = 1000
 
 // WouldRecall returns the memories Recall(target, m, ...) would remove if
 // it ran now, without recalling or writing anything. Another write can
