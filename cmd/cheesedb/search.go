@@ -239,7 +239,7 @@ func previewOf(a *cheesedb.Agent, id cheesedb.ID) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	lines := make([]string, 0, len(res.Removed)+1)
+	lines := make([]string, 0, len(res.Removed))
 	for _, x := range res.Removed {
 		it, err := a.Get(x)
 		if err != nil {

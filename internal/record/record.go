@@ -141,6 +141,11 @@ type Record struct {
 // time, and stored in the content, so replaying the log never needs
 // randomness (replay must be deterministic).
 func New(t Type, id uint64, prevHash [32]byte, structure, data []byte) (*Record, error) {
+	// Refuse before allocating: check() below catches it too, but only
+	// after copying all of data, and the sum could overflow in theory.
+	if len(data) > MaxBodySize || len(structure) > MaxBodySize {
+		return nil, fmt.Errorf("%w: %d bytes of data, max body %d", ErrTooLarge, len(data)+len(structure), MaxBodySize)
+	}
 	content := make([]byte, SaltSize+len(data))
 	if _, err := rand.Read(content[:SaltSize]); err != nil {
 		return nil, fmt.Errorf("record: generating salt: %w", err)
