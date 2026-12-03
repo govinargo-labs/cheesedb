@@ -239,10 +239,10 @@ func TestGet(t *testing.T) {
 	must(l.Recall(r.c, Fair, Untrusted))
 
 	for _, want := range []Item{
-		{ID: r.a, Kind: record.TypeLot, Data: []byte("I live in Pune"), Alive: true},
-		{ID: r.c, Kind: record.TypeLot, Data: []byte("Pune: rain")},
-		{ID: r.m1, Kind: record.TypeMemory, Data: []byte("user lives in Pune"), Alive: true},
-		{ID: r.m3, Kind: record.TypeMemory, Data: []byte("carry an umbrella")},
+		{ID: r.a, Kind: record.TypeLot, Data: []byte("I live in Pune"), Alive: true, SourceType: "user_message"},
+		{ID: r.c, Kind: record.TypeLot, Data: []byte("Pune: rain"), SourceType: "weather_tool"},
+		{ID: r.m1, Kind: record.TypeMemory, Data: []byte("user lives in Pune"), Alive: true, Legs: []Leg{{r.a}, {r.b}}},
+		{ID: r.m3, Kind: record.TypeMemory, Data: []byte("carry an umbrella"), Legs: []Leg{{r.m1, r.m2}}},
 	} {
 		got := must(l.Get(want.ID))
 		if got.Written <= 0 {

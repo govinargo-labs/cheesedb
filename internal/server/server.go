@@ -253,15 +253,19 @@ func (s *Server) withAgent(f agentFunc) http.HandlerFunc {
 		s.warm.keep(tok)
 		s.expire(key, a)
 		// Cheesedb-Scope and Cheesedb-Cite limit this request to a scope
-		// (Agent.Scope); without them it sees the whole agent. Cite may
-		// repeat, or list scopes separated by commas.
+		// (Agent.Scope); without them it sees the whole agent. Cite lists
+		// scopes separated by commas. Each header may appear once: a proxy
+		// that sets them for its clients but appends instead of replacing
+		// would otherwise let a client choose its own view.
+		if len(r.Header.Values("Cheesedb-Scope")) > 1 || len(r.Header.Values("Cheesedb-Cite")) > 1 {
+			s.writeErr(w, badRequest("Cheesedb-Scope and Cheesedb-Cite may each appear only once"))
+			return
+		}
 		scope := r.Header.Get("Cheesedb-Scope")
 		var cite []string
-		for _, v := range r.Header.Values("Cheesedb-Cite") {
-			for c := range strings.SplitSeq(v, ",") {
-				if c = strings.TrimSpace(c); c != "" {
-					cite = append(cite, c)
-				}
+		for c := range strings.SplitSeq(r.Header.Get("Cheesedb-Cite"), ",") {
+			if c = strings.TrimSpace(c); c != "" {
+				cite = append(cite, c)
 			}
 		}
 		if scope != "" || len(cite) > 0 {

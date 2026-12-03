@@ -171,3 +171,36 @@ func TestTextCannotFakeLines(t *testing.T) {
 		t.Errorf("list = %q", got)
 	}
 }
+
+// A model with a scoped handle must not be told "no memories" when the
+// recall also removes what another scope built on the target: the
+// preview counts them, and the code covers the count.
+func TestRecallPreviewCountsOtherScopes(t *testing.T) {
+	root := newAgent(t)
+	a, err := root.Scope("team-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	b, err := root.Scope("team-b", "team-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	lot, _ := a.AddLot("chat", []byte("team a note"))
+	if _, err := b.Remember([]byte("team b memory"), cheesedb.Leg{lot}); err != nil {
+		t.Fatal(err)
+	}
+	out, err := Call(hostFor(a, nil), "recall", []byte(fmt.Sprintf(`{"id":%d}`, lot)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "would remove no memories in this scope.") ||
+		!strings.Contains(out, "also remove 1 memory outside this scope") {
+		t.Fatalf("preview does not count the other scope:\n%s", out)
+	}
+	got := call(t, a, "recall", fmt.Sprintf(`{"id":%d}`, lot))
+	if !strings.Contains(got, "also 1 outside this scope") {
+		t.Errorf("recall = %q, want the count outside the scope", got)
+	}
+}

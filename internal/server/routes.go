@@ -42,6 +42,7 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /v1/expire", s.withAgent(s.expireNow))
 	m.HandleFunc("POST /v1/verify", s.withAgent(s.verify))
 	m.HandleFunc("GET /v1/report", s.withAgent(s.report))
+	m.HandleFunc("GET /v1/scopes", s.withAgent(s.listScopes))
 	m.HandleFunc("POST /v1/scopes", s.withAgent(s.createScope))
 	m.HandleFunc("DELETE /v1/scopes/{path...}", s.withAgent(s.eraseScope))
 
@@ -197,6 +198,18 @@ func (s *Server) get(w http.ResponseWriter, r *http.Request, a *cheesedb.Agent) 
 			out["role"] = "summary"
 		}
 	}
+	if it.Kind == cheesedb.KindMemory {
+		legs := it.Legs
+		if legs == nil {
+			legs = []cheesedb.Leg{}
+		}
+		out["legs"] = legs
+		if it.Hidden > 0 {
+			out["hidden_parents"] = it.Hidden
+		}
+	} else {
+		out["source_type"] = it.SourceType
+	}
 	if it.Expires != 0 {
 		out["expires"] = it.Expires
 	}
@@ -245,6 +258,31 @@ func (s *Server) createScope(w http.ResponseWriter, r *http.Request, a *cheesedb
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"path": in.Path, "kind": in.Kind})
+}
+
+// listScopes lists the scopes the request can see (Agent.Scopes):
+// {"scopes": [{"path", "kind", "live"}]}.
+func (s *Server) listScopes(w http.ResponseWriter, r *http.Request, a *cheesedb.Agent) {
+	scopes, err := a.Scopes()
+	if err != nil {
+		s.writeErr(w, err)
+		return
+	}
+	out := []map[string]any{}
+	for _, sc := range scopes {
+		out = append(out, map[string]any{"path": sc.Path, "kind": scopeKindName(sc.Kind), "live": sc.Live})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"scopes": out})
+}
+
+func scopeKindName(k cheesedb.ScopeKind) string {
+	switch k {
+	case cheesedb.ScopeTenant:
+		return "tenant"
+	case cheesedb.ScopeShared:
+		return "shared"
+	}
+	return "plain"
 }
 
 // eraseScope erases a scope and everything in it (Agent.EraseScope):
@@ -310,11 +348,12 @@ func (s *Server) recall(w http.ResponseWriter, r *http.Request, a *cheesedb.Agen
 		s.writeErr(w, badRequest(`reason must be "untrusted" or "erase"`))
 		return
 	}
-	removed, err := a.Recall(in.ID, mode, reason)
+	res, err := a.RecallCount(in.ID, mode, reason)
 	if err != nil {
 		s.writeErr(w, err)
 		return
 	}
+	removed := res.Removed
 	// Summaries that lost a source, with the sources left: the caller
 	// may write new ones (POST /v1/memories with summary true). cheesedb
 	// writes none itself.
@@ -327,7 +366,7 @@ func (s *Server) recall(w http.ResponseWriter, r *http.Request, a *cheesedb.Agen
 	for i, x := range rw {
 		out[i] = rewrite{x.Summary, x.Sources}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"removed": nonNil(removed), "rewrite": out})
+	writeJSON(w, http.StatusOK, map[string]any{"removed": nonNil(removed), "elsewhere": res.Elsewhere, "rewrite": out})
 }
 
 func (s *Server) wouldRecall(w http.ResponseWriter, r *http.Request, a *cheesedb.Agent) {
@@ -344,12 +383,14 @@ func (s *Server) wouldRecall(w http.ResponseWriter, r *http.Request, a *cheesedb
 		s.writeErr(w, err)
 		return
 	}
-	removed, err := a.WouldRecall(in.ID, mode)
+	// elsewhere counts what a scoped request would remove outside its
+	// view, so whoever confirms it is not told "nothing" when it is not.
+	res, err := a.WouldRecallCount(in.ID, mode)
 	if err != nil {
 		s.writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"removed": nonNil(removed)})
+	writeJSON(w, http.StatusOK, map[string]any{"removed": nonNil(res.Removed), "elsewhere": res.Elsewhere})
 }
 
 func (s *Server) compact(w http.ResponseWriter, r *http.Request, a *cheesedb.Agent) {

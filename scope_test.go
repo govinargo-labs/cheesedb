@@ -3,6 +3,7 @@ package cheesedb_test
 import (
 	"errors"
 	"math/rand/v2"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -280,5 +281,46 @@ func TestFilterHandle(t *testing.T) {
 	week, _ := cheesedb.ParseWhen("7d", time.Unix(1_000_000, 0))
 	if week.Unix() != 1_000_000-7*86400 {
 		t.Errorf("ParseWhen(7d) = %v", week)
+	}
+}
+
+// TestScopesAndSources: Scopes lists kinds and live counts, and leaves out
+// erased scopes; a scoped handle lists only what it sees. Get shows a
+// memory's legs and a lot's source type, and a scoped handle is shown
+// only the parents it can see (the rest are counted in Hidden).
+func TestScopesAndSources(t *testing.T) {
+	root := openRoot(t)
+	for p, k := range map[string]cheesedb.ScopeKind{"acme": cheesedb.ScopeTenant, "globex": cheesedb.ScopeTenant, "policies": cheesedb.ScopeShared, "old": cheesedb.ScopePlain} {
+		if err := root.CreateScope(p, k); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pol := must(scoped(t, root, "policies").AddLot("doc", []byte("refunds within 30 days")))
+	acme := scoped(t, root, "acme")
+	mail := must(acme.AddLot("email", []byte("acme invoice")))
+	withPol := scoped(t, root, "acme", "policies")
+	m := must(withPol.Remember([]byte("acme may get a refund"), cheesedb.Leg{mail, pol}, cheesedb.Leg{mail}))
+	if _, err := root.EraseScope("old"); err != nil {
+		t.Fatal(err)
+	}
+
+	got := must(root.Scopes())
+	want := []cheesedb.ScopeInfo{{Path: "acme", Kind: cheesedb.ScopeTenant, Live: 2}, {Path: "globex", Kind: cheesedb.ScopeTenant},
+		{Path: "policies", Kind: cheesedb.ScopeShared, Live: 1}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("root Scopes = %+v, want %+v", got, want)
+	}
+	if got := must(acme.Scopes()); len(got) != 1 || got[0].Path != "acme" {
+		t.Errorf("acme Scopes = %+v, want only acme", got)
+	}
+
+	if it := must(root.Get(mail)); it.SourceType != "email" {
+		t.Errorf("lot SourceType = %q", it.SourceType)
+	}
+	if it := must(withPol.Get(m)); !reflect.DeepEqual(it.Legs, []cheesedb.Leg{{pol, mail}, {mail}}) || it.Hidden != 0 {
+		t.Errorf("with the cite: legs %v, hidden %d", it.Legs, it.Hidden)
+	}
+	if it := must(acme.Get(m)); !reflect.DeepEqual(it.Legs, []cheesedb.Leg{{mail}, {mail}}) || it.Hidden != 1 {
+		t.Errorf("without the cite: legs %v, hidden %d, want the policy left out and counted", it.Legs, it.Hidden)
 	}
 }

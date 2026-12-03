@@ -166,7 +166,13 @@ func (l *Ledger) keep(places []string, f Filter) ([]bool, error) {
 		filterTo(in, l.st.descendants(f.From))
 	}
 	if f.SourceType != "" {
-		filterTo(in, l.st.learnedFrom(types, want, n))
+		// Only lots in places count: a hidden lot's source type would
+		// otherwise be guessable by filtering for it.
+		var seen []bool
+		if !all {
+			seen = l.st.inPlaces(paths, false, 0) // 0: expired lots still count
+		}
+		filterTo(in, l.st.learnedFrom(types, want, n, seen))
 	}
 	return in, nil
 }
@@ -201,9 +207,10 @@ func (s *state) descendants(root ID) []bool {
 }
 
 // learnedFrom returns, by record id, the lots whose source type is number
-// want (in types) and every memory with one of them in its ancestry. One
-// pass in id order: parents always come before their children.
-func (s *state) learnedFrom(types []uint16, want uint16, n int) []bool {
+// want (in types) and every memory with one of them in its ancestry. Only
+// lots in seen count (nil: all). One pass in id order: parents always come
+// before their children.
+func (s *state) learnedFrom(types []uint16, want uint16, n int, seen []bool) []bool {
 	from := make([]bool, len(s.nodes)+1)
 	if want == 0 {
 		return from // no lot has that type
@@ -212,7 +219,7 @@ func (s *state) learnedFrom(types []uint16, want uint16, n int) []bool {
 		id, nd := ID(i+1), &s.nodes[i]
 		switch nd.kind {
 		case record.TypeLot:
-			from[id] = types[i] == want
+			from[id] = types[i] == want && (seen == nil || seen[id])
 		case record.TypeMemory:
 			for _, l := range nd.legs {
 				for _, p := range l.parents {

@@ -97,7 +97,7 @@ func (e *env) send(r *http.Request, tok string, hdr ...string) reply {
 		if hdr[i] == "Host" {
 			r.Host = hdr[i+1]
 		} else {
-			r.Header.Set(hdr[i], hdr[i+1])
+			r.Header.Add(hdr[i], hdr[i+1]) // Add: a test may repeat a header
 		}
 	}
 	w := httptest.NewRecorder()

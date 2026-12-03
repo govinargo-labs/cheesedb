@@ -137,3 +137,43 @@ func TestFiltersHTTP(t *testing.T) {
 		t.Errorf("filtered search = %v, want only %d", hits, m1)
 	}
 }
+
+// TestScopesAndSourcesHTTP: GET /v1/scopes lists scopes; items carry legs
+// (memories) or source_type (lots).
+func TestScopesAndSourcesHTTP(t *testing.T) {
+	e := newEnv(t, Options{})
+	tok := e.agent("bot")
+	e.ok(e.req("POST", "/v1/scopes", tok, `{"path":"acme","kind":"tenant"}`))
+	lot := e.ok(e.req("POST", "/v1/lots", tok, `{"source_type":"email","text":"invoice 42"}`, "Cheesedb-Scope", "acme")).num("id")
+	mem := e.ok(e.req("POST", "/v1/memories", tok, `{"text":"owes 42","legs":[[`+itoa(lot)+`]]}`, "Cheesedb-Scope", "acme")).num("id")
+	sc := e.ok(e.req("GET", "/v1/scopes", tok, "")).body["scopes"].([]any)
+	if len(sc) != 1 || sc[0].(map[string]any)["path"] != "acme" || sc[0].(map[string]any)["kind"] != "tenant" || sc[0].(map[string]any)["live"] != float64(2) {
+		t.Errorf("scopes = %v", sc)
+	}
+	if it := e.ok(e.req("GET", "/v1/items/"+itoa(lot), tok, "")); it.body["source_type"] != "email" {
+		t.Errorf("lot = %v", it.body)
+	}
+	legs := e.ok(e.req("GET", "/v1/items/"+itoa(mem), tok, "")).body["legs"].([]any)
+	if len(legs) != 1 || legs[0].([]any)[0] != float64(lot) {
+		t.Errorf("legs = %v", legs)
+	}
+}
+
+// TestScopeHeaderRules: cite alone would be the whole agent, and a
+// repeated header could come from a proxy that appends instead of
+// replacing; both are refused. A preview from a plain scope counts what
+// it would remove in other scopes.
+func TestScopeHeaderRules(t *testing.T) {
+	e := newEnv(t, Options{})
+	tok := e.agent("bot")
+	e.want(e.req("POST", "/v1/compact", tok, "", "Cheesedb-Cite", "kb"), 400, "bad_request")
+	e.want(e.req("GET", "/v1/memories", tok, "", "Cheesedb-Scope", "acme", "Cheesedb-Scope", "globex"), 400, "bad_request")
+	e.want(e.req("GET", "/v1/memories", tok, "", "Cheesedb-Scope", "acme", "Cheesedb-Cite", "kb", "Cheesedb-Cite", "globex"), 400, "bad_request")
+
+	lot := e.ok(e.req("POST", "/v1/lots", tok, `{"source_type":"chat","text":"note"}`, "Cheesedb-Scope", "team-a")).num("id")
+	e.ok(e.req("POST", "/v1/memories", tok, `{"text":"b","legs":[[`+itoa(lot)+`]]}`, "Cheesedb-Scope", "team-b", "Cheesedb-Cite", "team-a"))
+	got := e.ok(e.req("POST", "/v1/recall/preview", tok, `{"id":`+itoa(lot)+`,"mode":"fair"}`, "Cheesedb-Scope", "team-a"))
+	if got.num("elsewhere") != 1 {
+		t.Errorf("preview = %v, want elsewhere 1", got.body)
+	}
+}

@@ -671,14 +671,23 @@ func recall(h Host, args []byte) (string, error) {
 		if p.code != in.Confirm {
 			return stale + p.forModel(), nil
 		}
-		removed, err := a.Recall(in.ID, mode, reason)
+		res, err := a.RecallCount(in.ID, mode, reason)
 		if err != nil {
 			return "", err
 		}
+		removed := res.Removed
+		var out string
 		if len(removed) == 0 {
-			return fmt.Sprintf("recalled %d; no memories removed", in.ID), nil
+			out = fmt.Sprintf("recalled %d; no memories removed", in.ID)
+		} else {
+			out = fmt.Sprintf("recalled %d; memories removed: %s", in.ID, joinIDs(removed))
 		}
-		out := fmt.Sprintf("recalled %d; memories removed: %s", in.ID, joinIDs(removed))
+		if res.Elsewhere > 0 {
+			out += fmt.Sprintf("; also %d outside this scope", res.Elsewhere)
+		}
+		if len(removed) == 0 {
+			return out, nil
+		}
 		rw, err := a.Rewritable(in.ID, removed)
 		if err != nil {
 			return out, nil // the recall is done; only the advice is missing
@@ -727,15 +736,17 @@ type recallPlan struct {
 	what  string   // the target, as `lot 3 "I live in Pune"`
 	n     int      // how many memories it would remove
 	lines []string // the first previewLines of them, as `4: "Pune is rainy"`
+	other int      // how many more outside the handle's scope, unnamed
 	erase bool
 	code  string
 }
 
 func planRecall(a *cheesedb.Agent, id cheesedb.ID, mode cheesedb.Mode, reason cheesedb.Reason) (recallPlan, error) {
-	removed, err := a.WouldRecall(id, mode) // also refuses an id that is not a lot or memory
+	res, err := a.WouldRecallCount(id, mode) // also refuses an id that is not a lot or memory
 	if err != nil {
 		return recallPlan{}, err
 	}
+	removed := res.Removed
 	it, err := a.Get(id)
 	if err != nil {
 		return recallPlan{}, err
@@ -745,7 +756,7 @@ func planRecall(a *cheesedb.Agent, id cheesedb.ID, mode cheesedb.Mode, reason ch
 		kind = "lot"
 	}
 	// Texts are quoted, so a memory cannot fake a line of the preview.
-	p := recallPlan{what: fmt.Sprintf("%s %d %q", kind, id, clip(show(it))), n: len(removed), erase: reason == cheesedb.Erase}
+	p := recallPlan{what: fmt.Sprintf("%s %d %q", kind, id, clip(show(it))), n: len(removed), other: res.Elsewhere, erase: reason == cheesedb.Erase}
 	for _, r := range removed[:min(len(removed), previewLines)] {
 		ri, err := a.Get(r)
 		if err != nil {
@@ -755,6 +766,7 @@ func planRecall(a *cheesedb.Agent, id cheesedb.ID, mode cheesedb.Mode, reason ch
 	}
 	b := binary.LittleEndian.AppendUint64(nil, uint64(id))
 	b = append(b, byte(mode), byte(reason))
+	b = binary.LittleEndian.AppendUint64(b, uint64(p.other)) // a code for "nothing elsewhere" must not fit "3 elsewhere"
 	for _, r := range removed {
 		b = binary.LittleEndian.AppendUint64(b, uint64(r))
 	}
@@ -770,7 +782,11 @@ func (p recallPlan) effect() string {
 	fmt.Fprintf(&b, "Recalling %s would remove ", p.what)
 	switch p.n {
 	case 0:
-		b.WriteString("no memories.")
+		if p.other > 0 {
+			b.WriteString("no memories in this scope.")
+		} else {
+			b.WriteString("no memories.")
+		}
 	case 1:
 		b.WriteString("1 memory:")
 	default:
@@ -781,6 +797,13 @@ func (p recallPlan) effect() string {
 	}
 	if more := p.n - len(p.lines); more > 0 {
 		fmt.Fprintf(&b, "\n  and %d more", more)
+	}
+	switch p.other {
+	case 0:
+	case 1:
+		b.WriteString("\nIt would also remove 1 memory outside this scope, built on it there.")
+	default:
+		fmt.Fprintf(&b, "\nIt would also remove %d memories outside this scope, built on it there.", p.other)
 	}
 	if p.erase {
 		b.WriteString("\nIts text, and the text of everything removed with it, is deleted from disk.")

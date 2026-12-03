@@ -134,6 +134,7 @@ Scopes (parts of one agent, e.g. one per customer)
   cheesedb scope <agent> <path> plain|tenant|shared
                                               create a scope; a tenant's items can only be
                                               used inside it, a shared one's by anyone
+  cheesedb scopes <agent>                     list the scopes, their kind and live items
   cheesedb erase-scope <agent> <path>         erase a scope and everything in it, for good
                                               (its text, vectors and names leave the disk)
   cheesedb --scope <path> [--cite <path>]... <command> <agent> ...
@@ -428,6 +429,19 @@ func run(args []string) error {
 		}
 		fmt.Printf("scope %q is %s\n", args[0], args[1])
 		return nil
+	case "scopes":
+		scopes, err := a.Scopes()
+		if err != nil {
+			return err
+		}
+		if len(scopes) == 0 {
+			fmt.Println("(no scopes)")
+		}
+		for _, sc := range scopes {
+			kind := map[cheesedb.ScopeKind]string{cheesedb.ScopePlain: "plain", cheesedb.ScopeTenant: "tenant", cheesedb.ScopeShared: "shared"}[sc.Kind]
+			fmt.Printf("%-40s %-7s %d live\n", sc.Path, kind, sc.Live)
+		}
+		return nil
 	case "erase-scope":
 		if len(args) < 1 {
 			return errors.New("erase-scope needs <agent> <path>")
@@ -613,7 +627,27 @@ func printItem(it cheesedb.Item) {
 	if it.Scope != "" {
 		where = " in " + it.Scope
 	}
-	fmt.Printf("[%d] %s %s%s %s\n", it.ID, kind, state, where, text)
+	from := ""
+	if it.Kind == cheesedb.KindMemory {
+		from = " from " + legsText(it.Legs)
+	} else if it.SourceType != "" {
+		from = " (" + it.SourceType + ")"
+	}
+	fmt.Printf("[%d] %s %s%s %s%s\n", it.ID, kind, state, where, text, from)
+}
+
+// legsText writes legs as the remember command takes them: "1 2,3" is
+// learned from 1, or from 2 and 3 together.
+func legsText(legs []cheesedb.Leg) string {
+	parts := make([]string, len(legs))
+	for i, leg := range legs {
+		ids := make([]string, len(leg))
+		for j, p := range leg {
+			ids[j] = strconv.FormatUint(uint64(p), 10)
+		}
+		parts[i] = strings.Join(ids, ",")
+	}
+	return strings.Join(parts, " ")
 }
 
 // show lists every lot and memory. The handle has no "count" method, but
@@ -665,11 +699,15 @@ func recall(a *cheesedb.Agent, name, idArg, modeArg, reasonArg string) error {
 	if mode == 0 || reason == 0 {
 		return errors.New("recall needs fair|strict and untrusted|erase")
 	}
-	removed, err := a.Recall(cheesedb.ID(id), mode, reason)
+	res, err := a.RecallCount(cheesedb.ID(id), mode, reason)
 	if err != nil {
 		return err
 	}
+	removed := res.Removed
 	fmt.Printf("recalled %d; memories removed: %v\n", id, removed)
+	if res.Elsewhere > 0 {
+		fmt.Printf("also removed %d outside this scope\n", res.Elsewhere)
+	}
 	rw, err := a.Rewritable(cheesedb.ID(id), removed)
 	if err != nil {
 		return err

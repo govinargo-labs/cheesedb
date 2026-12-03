@@ -14,6 +14,7 @@ import (
 	"math"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -90,6 +91,14 @@ type Item struct {
 	Expired  bool   // Expires has passed: the item reads as not alive and without its text
 	Written  int64  // when it was written, unix milliseconds
 	Role     Role   // memories only: what it is (RoleMemory, RoleSummary)
+
+	// Where it came from, read from its structure, which erasure keeps:
+	// a memory's legs, or a lot's source type.
+	Legs       []Leg
+	SourceType string
+	// Hidden counts parents left out of Legs because the handle that read
+	// it cannot see them (set by the public package for scoped handles).
+	Hidden int
 }
 
 // Place says where a new lot or memory goes and how long it lasts.
@@ -777,5 +786,43 @@ func (l *Ledger) Get(id ID) (Item, error) {
 		it.Data = r.Data()
 	}
 	it.Written = r.Written
+	if it.Kind == record.TypeLot {
+		_, it.SourceType, err = decodeLot(r.Structure, id)
+	} else {
+		_, _, it.Legs, err = decodeMemory(r.Structure, id)
+	}
+	if err != nil {
+		return Item{}, err
+	}
 	return it, nil
+}
+
+// ScopeInfo describes one scope.
+type ScopeInfo struct {
+	Path string
+	Kind ScopeKind
+	Live int // live lots and memories in it (not below it), expired ones excluded
+}
+
+// Scopes lists every scope that has not been erased, in path order.
+// Counting is one pass over the nodes.
+func (l *Ledger) Scopes() []ScopeInfo {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	live := map[ID]int{}
+	nowS := nowSec()
+	for i := range l.st.nodes {
+		n := &l.st.nodes[i]
+		if (n.kind == record.TypeLot || n.kind == record.TypeMemory) && !n.dead && !n.expiredAt(nowS) && n.scope != 0 {
+			live[ID(n.scope)]++
+		}
+	}
+	var out []ScopeInfo
+	for sc, n := range l.st.scopes {
+		if !l.st.node(sc).dead {
+			out = append(out, ScopeInfo{Path: l.st.path(sc), Kind: n.kind, Live: live[sc]})
+		}
+	}
+	slices.SortFunc(out, func(a, b ScopeInfo) int { return strings.Compare(a.Path, b.Path) })
+	return out
 }

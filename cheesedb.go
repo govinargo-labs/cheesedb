@@ -70,6 +70,7 @@ type (
 	Embedding = ledger.Embedding
 	IndexInfo = ledger.IndexInfo
 	ScopeKind = ledger.ScopeKind
+	ScopeInfo = ledger.ScopeInfo
 	Role      = ledger.Role
 	Rewrite   = ledger.Rewrite
 )
@@ -530,12 +531,18 @@ type Agent struct {
 //   - Compact, CreateIndex, DropIndex and CreateScope return ErrNeedRoot.
 //
 // path must be inside this handle's own scope, and every cite scope inside
-// what this handle can see: a handle can only narrow. Close it like any
+// what this handle can see: a handle can only narrow. Cite needs a path:
+// with path "" the handle is the whole agent, so it is refused. Close it like any
 // handle. It is a filter chosen by the caller, not a permission: whoever
 // holds the token can open the whole agent.
 func (a *Agent) Scope(path string, cite ...string) (*Agent, error) {
 	if err := ledger.CheckScope(path); err != nil {
 		return nil, err
+	}
+	// Scope("") is the whole agent, which sees everything already: cite
+	// there would read as a limit that does not exist.
+	if path == "" && len(cite) > 0 {
+		return nil, fmt.Errorf("%w: cite needs a scope to write to", ErrBadArgument)
 	}
 	if !inScope(path, a.scope) {
 		return nil, fmt.Errorf("%w: %q is not inside this handle's scope %q", ErrBadArgument, path, a.scope)
@@ -737,6 +744,9 @@ func (a *Agent) ledger() (*ledger.Ledger, error) {
 
 // Report says what opening this agent's log found (records, how many came
 // from the snapshot, any torn tail cut off), so a recovery is never silent.
+// It is the same for every handle: ids are numbered across the whole
+// agent, so a scoped handle can tell from Records, as from the ids it is
+// given, how much was written in total, but not where or what.
 func (a *Agent) Report() Report { return a.sh.report }
 
 // AddLot registers a source, in this handle's scope. See
@@ -835,17 +845,38 @@ func (a *Agent) Expire() (int, error) {
 }
 
 // Recall recalls a lot or memory and returns the memories that died (for
-// a scoped handle, those it can see).
+// a scoped handle, those it can see; RecallCount also counts the rest).
 func (a *Agent) Recall(id ID, m Mode, r Reason) ([]ID, error) {
+	res, err := a.RecallCount(id, m, r)
+	return res.Removed, err
+}
+
+// RecallResult is what a recall removed, or would remove.
+type RecallResult struct {
+	Removed   []ID // the memories this handle can see
+	Elsewhere int  // how many more, outside this handle's view
+}
+
+// RecallCount is Recall that also counts the memories removed outside
+// this handle's view, without saying which: a recall from a plain scope
+// still removes what other scopes built on the target. Always 0 for a
+// root handle, and for a tenant, which nothing outside depends on.
+func (a *Agent) RecallCount(id ID, m Mode, r Reason) (RecallResult, error) {
 	l, err := a.ledger()
 	if err != nil {
-		return nil, err
+		return RecallResult{}, err
 	}
 	if err := a.check(l, id, true); err != nil {
-		return nil, err
+		return RecallResult{}, err
 	}
 	removed, err := l.Recall(id, m, r)
-	return a.visible(l, removed), err
+	return a.split(l, removed), err
+}
+
+// split divides removed into what a sees and a count of the rest.
+func (a *Agent) split(l *ledger.Ledger, removed []ID) RecallResult {
+	seen := a.visible(l, removed)
+	return RecallResult{Removed: seen, Elsewhere: len(removed) - len(seen)}
 }
 
 // CreateScope creates the scope at path, of kind k: plain, tenant or
@@ -881,17 +912,25 @@ func (a *Agent) EraseScope(path string) ([]ID, error) {
 // WouldRecall returns the memories Recall(id, m, ...) would remove now,
 // without changing anything, so a program can ask a person before a
 // permanent recall. A write in between can change the answer; Recall
-// returns what it actually removed.
+// returns what it actually removed. A scoped handle gets only what it can
+// see: show a person WouldRecallCount instead, which counts the rest.
 func (a *Agent) WouldRecall(id ID, m Mode) ([]ID, error) {
+	res, err := a.WouldRecallCount(id, m)
+	return res.Removed, err
+}
+
+// WouldRecallCount is WouldRecall that also counts the memories the
+// recall would remove outside this handle's view (see RecallCount).
+func (a *Agent) WouldRecallCount(id ID, m Mode) (RecallResult, error) {
 	l, err := a.ledger()
 	if err != nil {
-		return nil, err
+		return RecallResult{}, err
 	}
 	if err := a.check(l, id, true); err != nil {
-		return nil, err
+		return RecallResult{}, err
 	}
 	removed, err := l.WouldRecall(id, m)
-	return a.visible(l, removed), err
+	return a.split(l, removed), err
 }
 
 // Active returns the ids of this agent's live memories (for a scoped
@@ -926,7 +965,43 @@ func (a *Agent) Get(id ID) (Item, error) {
 	if err := a.check(l, id, false); err != nil {
 		return Item{}, err
 	}
-	return l.Get(id)
+	it, err := l.Get(id)
+	if err != nil || a.scope == "" {
+		return it, err
+	}
+	// A scoped handle sees only the parents it could Get itself: an id
+	// outside its view would tell it something exists there.
+	legs := it.Legs[:0:0]
+	for _, leg := range it.Legs {
+		seen := a.visible(l, leg)
+		it.Hidden += len(leg) - len(seen)
+		if len(seen) > 0 {
+			legs = append(legs, seen)
+		}
+	}
+	it.Legs = legs
+	return it, nil
+}
+
+// Scopes lists the scopes this handle can see, in path order, with how
+// many live lots and memories each holds (not counting the scopes below
+// it). Erased scopes are not listed.
+func (a *Agent) Scopes() ([]ScopeInfo, error) {
+	l, err := a.ledger()
+	if err != nil {
+		return nil, err
+	}
+	all := l.Scopes()
+	if a.scope == "" {
+		return all, nil
+	}
+	var out []ScopeInfo
+	for _, sc := range all {
+		if a.sees(sc.Path) {
+			out = append(out, sc)
+		}
+	}
+	return out, nil
 }
 
 // Compact erases the content of every dead lot or memory that still has it
@@ -978,17 +1053,26 @@ func (a *Agent) DropIndex(name string) error {
 }
 
 // Indexes describes this agent's indexes, in name order. It reads each
-// one from disk the first time, to count its vectors.
+// one from disk the first time, to count its vectors. A scoped handle gets
+// Vectors and Report as zero: they count every scope.
 func (a *Agent) Indexes() ([]IndexInfo, error) {
 	l, err := a.ledger()
 	if err != nil {
 		return nil, err
 	}
-	return l.Indexes(), nil
+	infos := l.Indexes()
+	if a.scope != "" {
+		for i := range infos {
+			infos[i].Vectors, infos[i].Report = 0, Report{}
+		}
+	}
+	return infos, nil
 }
 
 // Embed stores vec as the vector of lot or memory id in the named index,
-// replacing any earlier one. id must be alive. The vector is scaled to
+// replacing any earlier one. id must be alive. A scoped handle embeds only
+// items in its own scope: a cited scope is read only, and its vectors are
+// what every other handle searches. The vector is scaled to
 // length 1 before it is stored; NaN, infinity, an all-zero vector or the
 // wrong number of values are refused with ErrBadVector.
 //
@@ -999,7 +1083,7 @@ func (a *Agent) Embed(index string, id ID, vec []float32) error {
 	if err != nil {
 		return err
 	}
-	if err := a.check(l, id, false); err != nil {
+	if err := a.check(l, id, true); err != nil {
 		return err
 	}
 	return l.Embed(index, id, vec)
@@ -1015,7 +1099,7 @@ func (a *Agent) EmbedBatch(index string, items []Embedding) error {
 		return err
 	}
 	for _, it := range items {
-		if err := a.check(l, it.ID, false); err != nil {
+		if err := a.check(l, it.ID, true); err != nil {
 			return err
 		}
 	}

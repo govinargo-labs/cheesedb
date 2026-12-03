@@ -235,12 +235,12 @@ func preview(name string, id cheesedb.ID) ([]string, error) {
 }
 
 func previewOf(a *cheesedb.Agent, id cheesedb.ID) ([]string, error) {
-	ids, err := a.WouldRecall(id, cheesedb.Fair)
+	res, err := a.WouldRecallCount(id, cheesedb.Fair)
 	if err != nil {
 		return nil, err
 	}
-	lines := make([]string, 0, len(ids))
-	for _, x := range ids {
+	lines := make([]string, 0, len(res.Removed)+1)
+	for _, x := range res.Removed {
 		it, err := a.Get(x)
 		if err != nil {
 			return nil, err
@@ -251,6 +251,11 @@ func previewOf(a *cheesedb.Agent, id cheesedb.ID) ([]string, error) {
 		} else {
 			lines = append(lines, line)
 		}
+	}
+	// With --scope, what other scopes built on it goes too: say how much,
+	// and the "changed meanwhile" check covers this line as well.
+	if res.Elsewhere > 0 {
+		lines = append(lines, fmt.Sprintf("and %d more outside this scope", res.Elsewhere))
 	}
 	return lines, nil
 }
