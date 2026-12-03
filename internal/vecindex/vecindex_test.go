@@ -45,7 +45,7 @@ func exactFrom(byRec map[uint64][]float32) Exact {
 
 func search(t testing.TB, x *Index, q []float32, k int, byRec map[uint64][]float32) []Hit {
 	t.Helper()
-	hits, err := x.Search(q, k, exactFrom(byRec))
+	hits, err := x.Search(q, k, exactFrom(byRec), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -239,7 +239,7 @@ func TestFewExactReads(t *testing.T) {
 	reads := 0
 	exact := func(rec uint64) ([]float32, error) { reads++; return model[rec], nil }
 	q := randVec(rng, dims)
-	got, err := x.Search(q, 10, exact)
+	got, err := x.Search(q, 10, exact, nil)
 	if err != nil || !slices.Equal(got, reference(model, q, 10)) {
 		t.Fatalf("Search = %v, %v; want the reference", got, err)
 	}
@@ -347,6 +347,67 @@ func BenchmarkSearch(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
 				search(b, x, q, 10, byRec)
+			}
+		})
+	}
+}
+
+// TestSearchKeep: with keep, Search returns exactly the reference top k
+// among the kept targets, however few they are (1%, 10%, all, none), and
+// never a target keep refused.
+func TestSearchKeep(t *testing.T) {
+	const dims, n = 16, 2000
+	rng := rand.New(rand.NewPCG(7, 8))
+	x := New(dims)
+	model := map[uint64][]float32{}
+	byRec := map[uint64][]float32{}
+	for i := range n {
+		v := randVec(rng, dims)
+		x.Put(uint64(i+1), uint64(i+1), v)
+		model[uint64(i+1)], byRec[uint64(i+1)] = v, v
+	}
+	for _, every := range []uint64{100, 10, 1, n + 1} { // keep every 100th, 10th, all, none
+		keep := func(t uint64) bool { return t%every == 0 }
+		kept := map[uint64][]float32{}
+		for t, v := range model {
+			if keep(t) {
+				kept[t] = v
+			}
+		}
+		for _, k := range []int{1, 10, 50} {
+			q := randVec(rng, dims)
+			got, err := x.Search(q, k, exactFrom(byRec), keep)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := reference(kept, q, k); !slices.Equal(got, want) {
+				t.Fatalf("keep every %d, k %d: got %v, want %v", every, k, got, want)
+			}
+		}
+	}
+}
+
+// BenchmarkSearchKeep is BenchmarkSearch at 100k with a filter that keeps
+// 100%, 10% or 1% of the rows: what a search in one scope costs.
+func BenchmarkSearchKeep(b *testing.B) {
+	const dims, n = 768, 100_000
+	rng := rand.New(rand.NewPCG(5, 6))
+	x := New(dims)
+	byRec := map[uint64][]float32{}
+	for i := range n {
+		v := randVec(rng, dims)
+		x.Put(uint64(i+1), uint64(i+1), v)
+		byRec[uint64(i+1)] = v
+	}
+	q := randVec(rng, dims)
+	for _, every := range []uint64{1, 10, 100} {
+		b.Run(fmt.Sprintf("keep1in%d", every), func(b *testing.B) {
+			keep := func(t uint64) bool { return t%every == 0 }
+			b.ReportAllocs()
+			for b.Loop() {
+				if _, err := x.Search(q, 10, exactFrom(byRec), keep); err != nil {
+					b.Fatal(err)
+				}
 			}
 		})
 	}

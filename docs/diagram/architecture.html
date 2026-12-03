@@ -4,7 +4,10 @@
 <meta charset="utf-8">
 <title>CheeseDB architecture</title>
 <!--
-  Source of docs/architecture.png. Edit this file, then render it:
+  Source of docs/architecture.png. The logo, ../assets/mark.svg, lives in
+  the website's repository: render from a copy of this file with that
+  file next to it (assets/ beside diagram/), or the logo is missing.
+  Edit this file, then render it:
     "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless=new \
       --window-size=2000,1690 --force-device-scale-factor=1.8 --hide-scrollbars \
       --virtual-time-budget=8000 --screenshot=docs/architecture.png \
@@ -60,7 +63,7 @@ header{position:absolute;left:58px;top:30px;right:66px;height:96px;display:flex;
 .mid b{font-family:var(--mono);font-size:22px;font-weight:600} .mid span{font-size:16px;color:var(--cheddar-ink);font-weight:600} .mid small{font-size:15px;color:var(--muted)}
 .emb{left:458px;top:372px;width:430px;height:66px;border:2.5px dashed #9AA6C8;background:#FAFBFF;box-shadow:none;padding:8px 18px;text-align:center}
 .emb b{font-size:19px} .emb span{display:block;font-size:14.5px;color:var(--muted)}
-.lib{left:980px;top:76px;width:880px;height:300px;padding:18px 24px}
+.lib{left:980px;top:76px;width:880px;height:340px;padding:18px 24px}
 .pills{display:flex;gap:10px;flex-wrap:wrap}
 .pill{font-family:var(--mono);font-size:16px;font-weight:600;padding:6px 14px;border-radius:20px;background:#F1F4FB;border:1.5px solid var(--line)}
 .pill.big{font-size:20px;padding:9px 26px;color:var(--blue);background:#EEF2FE;border:2px solid var(--blue-line);border-radius:30px}
@@ -158,7 +161,7 @@ footer .m{margin-left:auto;color:#fff;font-weight:800;letter-spacing:.24em;font-
   <div class="card app" style="top:166px"><b>MCP app</b><span>Claude Code, Cursor, …</span></div>
   <div class="card app" style="top:256px"><b>You, in a terminal</b><span>the cheesedb command</span></div>
 
-  <div class="card mid" style="top:162px"><b>cheesedb mcp &lt;agent&gt;</b><span>6 tools, none takes an agent</span><small>store opened for each tool call</small></div>
+  <div class="card mid" style="top:162px"><b>cheesedb mcp &lt;agent&gt;</b><span>6 tools, none takes an agent or a scope</span><small>store opened for each tool call</small></div>
   <div class="card mid" style="top:252px"><b>cheesedb &lt;command&gt;</b><span>search · ask · forget · recall · verify …</span><small>one command per feature</small></div>
   <div class="card emb"><b>Embedding model (optional)</b><span>Ollama, LM Studio, oMLX or a hosted API</span></div>
 
@@ -170,6 +173,8 @@ footer .m{margin-left:auto;color:#fff;font-weight:800;letter-spacing:.24em;font-
     </div>
     <div class="lbl">MEMORY</div>
     <div class="pills"><span class="pill">AddLot</span><span class="pill">Remember</span><span class="pill">Recall</span><span class="pill">WouldRecall</span><span class="pill">Get</span><span class="pill">Active</span><span class="pill">Compact</span><span class="pill">Verify</span></div>
+    <div class="lbl">PARTS, TIME AND SUMMARIES</div>
+    <div class="pills"><span class="pill">Scope</span><span class="pill">CreateScope</span><span class="pill">EraseScope</span><span class="pill">TTL</span><span class="pill">Expire</span><span class="pill">Summarize</span><span class="pill">ActiveWhere</span></div>
     <div class="lbl">SEARCH BY MEANING (OPTIONAL)</div>
     <div class="pills"><span class="pill v">CreateIndex</span><span class="pill v">Embed</span><span class="pill v">Search</span><span class="pill v">Indexes</span><span class="pill v">VerifyIndex</span><span class="pill v">DropIndex</span></div>
   </div>
@@ -262,7 +267,7 @@ footer .m{margin-left:auto;color:#fff;font-weight:800;letter-spacing:.24em;font-
 
   <div class="lanes">
     <div class="lane">
-      <div class="lanehead"><b>616c696365/</b><span>memories and sources</span></div>
+      <div class="lanehead"><b>616c696365/</b><span>sources, memories, scopes and recalls</span></div>
       <div class="segcol"><div class="card seg"><b>000001.seg</b><span>🔒 sealed</span></div><div class="card seal">🔒 000001.seal</div></div>
       <div class="segcol"><div class="card seg"><b>000002.seg</b><span>🔒 sealed</span></div><div class="card seal">🔒 000002.seal</div></div>
       <div class="segcol"><div class="card seg active"><b>000003.seg</b><span>✎ active: appended to</span></div></div>
@@ -282,9 +287,9 @@ footer .m{margin-left:auto;color:#fff;font-weight:800;letter-spacing:.24em;font-
     <h4>Every record holds the hash of the one before it <span>a hash chain: change any record and every hash after it stops matching</span></h4>
     <div class="parts">
       <div class="part ghost" style="width:160px">previous record</div><span class="link">⛓</span>
-      <div class="part kept" style="width:250px">header: id + hashes<small>kept forever</small></div>
-      <div class="part kept" style="width:250px">structure: legs, type<small>kept forever</small></div>
-      <div class="part gone" style="width:420px">salt + content, and its vector<small>removed by Erase or Compact</small></div><span class="link">⛓</span>
+      <div class="part kept" style="width:250px">header: id, hashes, time<small>kept forever</small></div>
+      <div class="part kept" style="width:330px">structure: legs, type, scope, expiry<small>kept forever</small></div>
+      <div class="part gone" style="width:340px">salt + content, and its vector<small>removed by Erase or Compact</small></div><span class="link">⛓</span>
       <div class="part ghost" style="width:160px">next record</div>
       <div class="part verify" style="width:250px;margin-left:auto">🛡 Verify<small>checks the whole chain</small></div>
     </div>

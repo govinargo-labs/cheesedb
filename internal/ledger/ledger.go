@@ -11,8 +11,12 @@ package ledger
 import (
 	"errors"
 	"fmt"
+	"math"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
+	"time"
 
 	"github.com/govinargo-labs/cheesedb/internal/logfile"
 	"github.com/govinargo-labs/cheesedb/internal/record"
@@ -41,15 +45,38 @@ type Reason uint8
 const (
 	Untrusted Reason = 1 // the source was wrong or poisoned
 	Erase     Reason = 2 // the content must be erased (redaction)
+	Expired   Reason = 3 // its expiry passed (Expire); the content stays until Compact
 )
 
-func (r Reason) valid() bool { return r == Untrusted || r == Erase }
+func (r Reason) valid() bool { return r >= Untrusted && r <= Expired }
+
+// Role says what a memory is. It is one byte in the MEMORY record's
+// structure, kept forever, so more roles can be added later without a
+// layout change. Whether a memory is alive is not part of it: that comes
+// from the recalls and the clock.
+type Role uint8
+
+const (
+	RoleMemory  Role = 0 // knowledge learned through its legs
+	RoleSummary Role = 1 // a summary of its parents: when one is recalled, it dies and can be rewritten from the rest (Rewritable)
+)
+
+func (r Role) valid() bool { return r <= RoleSummary }
+
+// now is the clock reads and Expire use; tests replace it. Replay never
+// reads it.
+var now = time.Now
+
+// nowSec is now in unix seconds, as expiries are stored.
+func nowSec() uint32 { return uint32(min(max(now().Unix(), 1), math.MaxUint32)) }
 
 var (
 	ErrUnknownID   = errors.New("ledger: no lot or memory with this id")
 	ErrDeadParent  = errors.New("ledger: parent is recalled or dead")
 	ErrBadLegs     = errors.New("ledger: invalid legs")
 	ErrBadArgument = errors.New("ledger: invalid argument")
+	ErrScopeLink   = errors.New("ledger: a memory in this scope may not depend on that parent")
+	ErrScopeExists = errors.New("ledger: scope already exists")
 )
 
 // Item is what Get returns.
@@ -58,7 +85,33 @@ type Item struct {
 	Kind     record.Type // record.TypeLot or record.TypeMemory
 	Data     []byte      // nil once redacted
 	Alive    bool
-	Redacted bool // the content was erased from disk (Erase or Compact)
+	Redacted bool   // the content was erased from disk (Erase or Compact)
+	Scope    string // its scope's path, "" for the root
+	Expires  int64  // effective expiry in unix seconds (see Place), 0 = never
+	Expired  bool   // Expires has passed: the item reads as not alive and without its text
+	Written  int64  // when it was written, unix milliseconds
+	Role     Role   // memories only: what it is (RoleMemory, RoleSummary)
+
+	// Where it came from, read from its structure, which erasure keeps:
+	// a memory's legs, or a lot's source type.
+	Legs       []Leg
+	SourceType string
+	// Hidden counts parents left out of Legs because the handle that read
+	// it cannot see them (set by the public package for scoped handles).
+	Hidden int
+}
+
+// Place says where a new lot or memory goes and how long it lasts.
+type Place struct {
+	// Scope is a path such as "customers/acme", "" for the root. Missing
+	// scopes on the way are created, as plain scopes, in the same write.
+	Scope string
+	// Expires is when it expires, in unix seconds; 0 = never. A memory
+	// also expires once every leg has a parent that expired (its
+	// effective expiry, Item.Expires).
+	Expires uint32
+	// Role is what a memory is; RoleMemory (0) for lots.
+	Role Role
 }
 
 // Ledger is one agent's open ledger.
@@ -83,6 +136,15 @@ type Ledger struct {
 	// can look an index up with mu's read lock.
 	indexes map[string]*vindex
 	closed  bool // set by Close, under write
+
+	types lotTypes // source types for SourceType filters (filter.go), built on first use
+
+	// stateErr is set, under write, if a record reached the log but the
+	// state refused it. That cannot happen while the checks before each
+	// append hold; if it ever does, the state is behind the log, the next
+	// ids would be predicted wrongly, so every later write is refused
+	// until the ledger is reopened (as the log does after a failed fsync).
+	stateErr error
 
 	// The snapshot on disk (state.snap, snapshot.go). Both are changed
 	// only by holders of write, or by Open.
@@ -192,43 +254,148 @@ func (l *Ledger) Close() error {
 	return errors.Join(l.closeIndexes(), l.log.Close())
 }
 
-// AddLot registers a source. sourceType is the caller's label for it, such
-// as "user_message" or "web_page"; the engine does not judge it.
+// AddLot registers a source in the root scope. sourceType is the
+// caller's label for it, such as "user_message" or "web_page"; the engine
+// does not judge it.
 func (l *Ledger) AddLot(sourceType string, data []byte) (ID, error) {
+	return l.AddLotIn(Place{}, sourceType, data)
+}
+
+// AddLotIn is AddLot in a given scope and with an expiry.
+func (l *Ledger) AddLotIn(p Place, sourceType string, data []byte) (ID, error) {
 	if err := checkSourceType(sourceType); err != nil {
 		return 0, err
 	}
-	l.write.Lock()
-	defer l.write.Unlock()
-	id, err := l.log.AppendBatch([]logfile.Entry{{Type: record.TypeLot, Structure: encodeLot(sourceType), Data: data}})
-	if err != nil {
-		return 0, err
+	if p.Role != RoleMemory {
+		return 0, fmt.Errorf("%w: a lot has no role", ErrBadArgument)
 	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return ID(id), l.st.addLot(ID(id))
-}
-
-// Remember stores a memory learned through one or more legs. Every parent
-// must be an existing lot or memory that is still alive.
-func (l *Ledger) Remember(data []byte, legs ...Leg) (ID, error) {
-	legs, err := canonicalLegs(legs)
+	names, err := splitScope(p.Scope)
 	if err != nil {
 		return 0, err
 	}
 	l.write.Lock()
 	defer l.write.Unlock()
 	// Reading st without mu is safe here: only holders of l.write change it.
-	if err := l.st.checkParents(legs); err != nil {
+	w, err := l.st.plan(names, Plain)
+	if err != nil {
 		return 0, err
 	}
-	id, err := l.log.AppendBatch([]logfile.Entry{{Type: record.TypeMemory, Structure: encodeMemory(legs), Data: data}})
+	pl := place{scope: w.scope, expires: p.Expires}
+	return l.appendWithScopes(w, logfile.Entry{Type: record.TypeLot, Structure: encodeLot(pl, sourceType), Data: data},
+		func(id ID) error { return l.st.addLot(id, pl) })
+}
+
+// Remember stores a memory in the root scope, learned through one or more
+// legs. Every parent must be an existing lot or memory that is still
+// alive.
+func (l *Ledger) Remember(data []byte, legs ...Leg) (ID, error) {
+	return l.RememberIn(Place{}, data, legs...)
+}
+
+// RememberIn is Remember in a given scope and with an expiry. Every
+// parent must also be in a scope this one may depend on (ErrScopeLink):
+// the same tenant, a shared scope, or, outside tenants, a plain scope.
+func (l *Ledger) RememberIn(p Place, data []byte, legs ...Leg) (ID, error) {
+	if !p.Role.valid() {
+		return 0, fmt.Errorf("%w: role %d", ErrBadArgument, p.Role)
+	}
+	legs, err := canonicalLegs(legs)
+	if err != nil {
+		return 0, err
+	}
+	names, err := splitScope(p.Scope)
+	if err != nil {
+		return 0, err
+	}
+	l.write.Lock()
+	defer l.write.Unlock()
+	if err := l.st.checkParents(legs, nowSec()); err != nil {
+		return 0, err
+	}
+	w, err := l.st.plan(names, Plain)
+	if err != nil {
+		return 0, err
+	}
+	if err := l.st.checkLinks(w.zone, legs); err != nil {
+		return 0, err
+	}
+	pl := place{scope: w.scope, expires: p.Expires}
+	return l.appendWithScopes(w, logfile.Entry{Type: record.TypeMemory, Structure: encodeMemory(pl, p.Role, legs), Data: data},
+		func(id ID) error { return l.st.addMemory(id, pl, p.Role, legs) })
+}
+
+// CreateScope creates the scope at path as a scope of kind k (and any
+// missing plain scopes above it). A tenant or shared scope cannot be
+// inside another one. If the scope already exists with kind k, it does
+// nothing; with another kind, it returns ErrScopeExists.
+func (l *Ledger) CreateScope(path string, k ScopeKind) error {
+	if !k.valid() {
+		return fmt.Errorf("%w: scope kind %d", ErrBadArgument, k)
+	}
+	names, err := splitScope(path)
+	if err != nil {
+		return err
+	}
+	if len(names) == 0 {
+		return fmt.Errorf("%w: the root scope always exists", ErrBadArgument)
+	}
+	l.write.Lock()
+	defer l.write.Unlock()
+	w, err := l.st.plan(names, k)
+	if err != nil {
+		return err
+	}
+	if len(w.missing) == 0 {
+		if l.st.scopes[w.scope].kind != k {
+			return fmt.Errorf("%w: %q", ErrScopeExists, path)
+		}
+		return nil
+	}
+	if k != Plain && w.zone != 0 {
+		return fmt.Errorf("%w: %q would be a tenant or shared scope inside another one", ErrBadArgument, path)
+	}
+	_, err = l.appendWithScopes(w, logfile.Entry{}, nil)
+	return err
+}
+
+// appendWithScopes appends the SCOPE records w plans, then e (unless e has no type),
+// in one batch, and applies them to the state, e through add. It returns
+// e's id. Callers hold l.write.
+func (l *Ledger) appendWithScopes(w scopePlan, e logfile.Entry, add func(ID) error) (ID, error) {
+	if l.stateErr != nil {
+		return 0, l.stateErr
+	}
+	entries := w.entries()
+	if e.Type != 0 {
+		entries = append(entries, e)
+	}
+	first, err := l.log.AppendBatch(entries)
 	if err != nil {
 		return 0, err
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return ID(id), l.st.addMemory(ID(id), legs)
+	id := ID(first)
+	for _, m := range w.missing {
+		if err := l.st.addScope(id, m.parent, m.kind, m.name); err != nil {
+			return 0, l.stateBehind(err)
+		}
+		id++
+	}
+	if add == nil {
+		return 0, nil
+	}
+	if err := add(id); err != nil {
+		return 0, l.stateBehind(err)
+	}
+	return id, nil
+}
+
+// stateBehind records that the state refused a record already in the
+// log (see stateErr) and returns the error to report.
+func (l *Ledger) stateBehind(err error) error {
+	l.stateErr = fmt.Errorf("ledger: a record is on disk but the state refused it (reopen to rebuild): %w", err)
+	return l.stateErr
 }
 
 // Recall recalls a lot or memory and returns the memories that died because
@@ -252,6 +419,9 @@ func (l *Ledger) Recall(target ID, m Mode, r Reason) ([]ID, error) {
 	}
 	l.write.Lock()
 	defer l.write.Unlock()
+	if l.stateErr != nil {
+		return nil, l.stateErr
+	}
 	if !l.st.isLotOrMemory(target) {
 		return nil, fmt.Errorf("%w: %d", ErrUnknownID, target)
 	}
@@ -273,7 +443,7 @@ func (l *Ledger) Recall(target ID, m Mode, r Reason) ([]ID, error) {
 	}
 	l.mu.Unlock()
 	if err != nil {
-		return nil, err
+		return nil, l.stateBehind(err)
 	}
 	l.forgetVectors(target, removed)
 	// Vectors before text: if this stops in between, the text is still on
@@ -289,6 +459,171 @@ func (l *Ledger) Recall(target ID, m Mode, r Reason) ([]ID, error) {
 	return removed, nil
 }
 
+// EraseScope erases the scope at path and everything in it: one RECALL
+// record (Fair, reason Erase) whose target is the scope's SCOPE record.
+// Every lot and memory in the scope or below it dies, as if each were
+// recalled Fair, and so does what depended on them alone (for a tenant,
+// nothing outside it: ARCHITECTURE.md section 10). Then, as for an Erase
+// recall, their content, their vectors and the dead below them are erased,
+// and so are the names of the scope and the scopes below it. What is left
+// is the skeleton: ids, legs, scope parents and kinds, times. It returns
+// the memories that died, in id order.
+//
+// The path is free again afterwards: a write into it creates a new scope.
+func (l *Ledger) EraseScope(path string) ([]ID, error) {
+	names, err := splitScope(path)
+	if err != nil {
+		return nil, err
+	}
+	if len(names) == 0 {
+		return nil, fmt.Errorf("%w: the root scope cannot be erased (delete the agent instead)", ErrBadArgument)
+	}
+	l.write.Lock()
+	defer l.write.Unlock()
+	if l.stateErr != nil {
+		return nil, l.stateErr
+	}
+	l.mu.RLock()
+	sc, found := l.st.findScope(names)
+	l.mu.RUnlock()
+	if found != len(names) {
+		return nil, fmt.Errorf("%w: no scope %q", ErrUnknownID, path)
+	}
+	if err := l.loadAll(); err != nil {
+		return nil, fmt.Errorf("ledger: nothing erased, an index cannot be erased: %w", err)
+	}
+	id, err := l.log.AppendBatch([]logfile.Entry{{Type: record.TypeRecall, Structure: encodeRecall(sc, Fair, Erase)}})
+	if err != nil {
+		return nil, err
+	}
+	l.mu.Lock()
+	removed, err := l.st.eraseScope(ID(id), sc)
+	var erase []ID
+	if err == nil {
+		erase = l.st.pendingErase()
+	}
+	l.mu.Unlock()
+	if err != nil {
+		return nil, l.stateBehind(err)
+	}
+	// Lots die too, and lots are not in removed: forget every erased id.
+	l.forgetVectors(sc, erase)
+	if err := l.eraseVectors(erase); err != nil {
+		return removed, fmt.Errorf("ledger: erase %d is saved, but erasing vectors failed (the next Open retries): %w", id, err)
+	}
+	if err := l.redact(erase); err != nil {
+		return removed, fmt.Errorf("ledger: erase %d is saved, but erasing content failed (the next Open retries): %w", id, err)
+	}
+	return removed, nil
+}
+
+// ErrClock means Expire was asked to run while the clock reads earlier
+// than the newest record's write time: the clock was set back, or was
+// wrong when that record was written. Making expiries permanent with a
+// wrong clock cannot be undone, so Expire waits until the clock is past it.
+var ErrClock = errors.New("ledger: the clock is earlier than the newest record")
+
+// Expire makes expiries permanent: every lot and memory whose own expiry
+// has passed is recalled (Fair, reason Expired), which also removes what
+// depended on it alone. Reads already hide expired items; this records
+// it, so replay, which never reads the clock, agrees. Content stays on
+// disk until Compact, as for an Untrusted recall. It returns how many
+// items it recalled.
+//
+// The expiry it acts on is read back from each item's record, not taken
+// from memory, so a forged snapshot cannot make it recall live data.
+func (l *Ledger) Expire() (int, error) {
+	l.write.Lock()
+	defer l.write.Unlock()
+	if l.stateErr != nil {
+		return 0, l.stateErr
+	}
+	nowS := nowSec()
+	if n := len(l.st.nodes); n > 0 {
+		last, err := l.log.Read(uint64(n))
+		if err != nil {
+			return 0, err
+		}
+		if now().UnixMilli() < last.Written {
+			return 0, fmt.Errorf("%w (record %d was written at %s)", ErrClock, n, time.UnixMilli(last.Written).UTC().Format(time.RFC3339))
+		}
+	}
+	if !l.st.expiring {
+		return 0, nil
+	}
+	// In id order, so a lot is recalled before the memories built on it,
+	// which its recall may already remove.
+	var targets []ID
+	for i := range l.st.nodes {
+		n := &l.st.nodes[i]
+		if (n.kind != record.TypeLot && n.kind != record.TypeMemory) || n.dead || !n.expiredAt(nowS) {
+			continue
+		}
+		r, err := l.log.Read(uint64(i + 1))
+		if err != nil {
+			return 0, err
+		}
+		var own place
+		if n.kind == record.TypeLot {
+			own, _, err = decodeLot(r.Structure, ID(i+1))
+		} else {
+			own, _, _, err = decodeMemory(r.Structure, ID(i+1))
+		}
+		if err != nil {
+			return 0, err
+		}
+		// Only its own expiry: one that expires through its parents dies
+		// when they are recalled.
+		if own.expires != 0 && own.expires <= nowS {
+			targets = append(targets, ID(i+1))
+		}
+	}
+	// Leave out targets an earlier target's recall removes anyway (a
+	// memory that expired with its source), so each RECALL does something.
+	doomed := map[ID]bool{}
+	var todo []ID
+	for _, t := range targets {
+		if doomed[t] {
+			continue
+		}
+		todo = append(todo, t)
+		for _, id := range l.st.wouldRemove(t, Fair) {
+			doomed[id] = true
+		}
+	}
+	// Many RECALLs per write and fsync: thousands of items expiring at
+	// once (a day's chat logs) would otherwise take one fsync each.
+	done := 0
+	for len(todo) > 0 {
+		chunk := todo[:min(len(todo), expireBatch)]
+		todo = todo[len(chunk):]
+		entries := make([]logfile.Entry, len(chunk))
+		for i, t := range chunk {
+			entries[i] = logfile.Entry{Type: record.TypeRecall, Structure: encodeRecall(t, Fair, Expired)}
+		}
+		first, err := l.log.AppendBatch(entries)
+		if err != nil {
+			return done, err
+		}
+		for i, t := range chunk {
+			l.mu.Lock()
+			removed, err := l.st.recall(ID(first)+ID(i), t, Fair)
+			l.mu.Unlock()
+			if err != nil {
+				return done, l.stateBehind(err)
+			}
+			l.forgetVectors(t, removed)
+			done++
+		}
+	}
+	return done, nil
+}
+
+// expireBatch is how many RECALL records Expire writes per batch. One is
+// about 200 bytes, so a batch stays far below MaxBatchBytes. A variable
+// so tests can cross batches without writing thousands of lots.
+var expireBatch = 1000
+
 // WouldRecall returns the memories Recall(target, m, ...) would remove if
 // it ran now, without recalling or writing anything. Another write can
 // change the answer before a Recall that follows, so Recall's own result
@@ -303,6 +638,48 @@ func (l *Ledger) WouldRecall(target ID, m Mode) ([]ID, error) {
 		return nil, fmt.Errorf("%w: %d", ErrUnknownID, target)
 	}
 	return l.st.wouldRemove(target, m), nil
+}
+
+// Rewrite is a summary that died while some of its parents still live.
+// The engine does not rewrite it (it never calls a model): the caller may
+// write a new summary from Sources and store it with RoleSummary.
+type Rewrite struct {
+	Summary ID
+	Sources []ID // its parents that are still alive, in id order
+}
+
+// Rewritable takes what Recall(target, ...) returned and lists the
+// summaries among them that still have a live parent. target itself is
+// left out: it was recalled on purpose, not because a source went away.
+// The old summary stays dead (recall is permanent); nothing links the new
+// one to it, so this is the moment to rewrite.
+func (l *Ledger) Rewritable(target ID, removed []ID) []Rewrite {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	nowS := nowSec()
+	var out []Rewrite
+	for _, id := range removed {
+		if id == target || !l.st.isLotOrMemory(id) {
+			continue
+		}
+		n := l.st.node(id)
+		if n.role != RoleSummary {
+			continue
+		}
+		var live []ID
+		for _, lg := range n.legs {
+			for _, p := range lg.parents {
+				if pn := l.st.node(p); !pn.dead && !pn.expiredAt(nowS) {
+					live = append(live, p)
+				}
+			}
+		}
+		slices.Sort(live)
+		if live = slices.Compact(live); len(live) > 0 {
+			out = append(out, Rewrite{Summary: id, Sources: live})
+		}
+	}
+	return out
 }
 
 // Compact erases the content of every dead lot or memory that still has it,
@@ -344,6 +721,44 @@ func (l *Ledger) Active() []ID {
 	return ids
 }
 
+// ActiveIn is Active for the lots and memories in places (scope paths)
+// or below them; see Search for what a place matches.
+func (l *Ledger) ActiveIn(places ...string) ([]ID, error) {
+	return l.ActiveWhere(Filter{}, places...)
+}
+
+// ActiveWhere is ActiveIn for the memories that also match f.
+func (l *Ledger) ActiveWhere(f Filter, places ...string) ([]ID, error) {
+	in, err := l.keep(places, f)
+	if err != nil || in == nil {
+		return l.Active(), err
+	}
+	var ids []ID
+	for _, id := range l.Active() {
+		if int(id) < len(in) && in[id] {
+			ids = append(ids, id)
+		}
+	}
+	return ids, nil
+}
+
+// ScopeOf returns the scope path of lot or memory id, without reading the
+// disk.
+func (l *Ledger) ScopeOf(id ID) (string, error) {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	if !l.st.isLotOrMemory(id) {
+		return "", fmt.Errorf("%w: %d", ErrUnknownID, id)
+	}
+	return l.st.path(ID(l.st.node(id).scope)), nil
+}
+
+// CheckScope reports whether path is a valid scope path ("" is the root).
+func CheckScope(path string) error {
+	_, err := splitScope(path)
+	return err
+}
+
 // Get returns a lot or memory: its kind, whether it is alive, and its data,
 // read from disk.
 func (l *Ledger) Get(id ID) (Item, error) {
@@ -352,7 +767,11 @@ func (l *Ledger) Get(id ID) (Item, error) {
 	var it Item
 	if ok {
 		n := l.st.node(id)
-		it = Item{ID: id, Kind: n.kind, Alive: !n.dead, Redacted: n.redacted}
+		it = Item{ID: id, Kind: n.kind, Alive: !n.dead, Redacted: n.redacted,
+			Scope: l.st.path(ID(n.scope)), Expires: int64(n.expires), Role: n.role}
+		if !n.dead && n.expiredAt(nowSec()) {
+			it.Alive, it.Expired = false, true
+		}
 	}
 	l.mu.RUnlock()
 	if !ok {
@@ -363,6 +782,47 @@ func (l *Ledger) Get(id ID) (Item, error) {
 	if err != nil {
 		return Item{}, err
 	}
-	it.Data = r.Data()
+	if !it.Expired {
+		it.Data = r.Data()
+	}
+	it.Written = r.Written
+	if it.Kind == record.TypeLot {
+		_, it.SourceType, err = decodeLot(r.Structure, id)
+	} else {
+		_, _, it.Legs, err = decodeMemory(r.Structure, id)
+	}
+	if err != nil {
+		return Item{}, err
+	}
 	return it, nil
+}
+
+// ScopeInfo describes one scope.
+type ScopeInfo struct {
+	Path string
+	Kind ScopeKind
+	Live int // live lots and memories in it (not below it), expired ones excluded
+}
+
+// Scopes lists every scope that has not been erased, in path order.
+// Counting is one pass over the nodes.
+func (l *Ledger) Scopes() []ScopeInfo {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	live := map[ID]int{}
+	nowS := nowSec()
+	for i := range l.st.nodes {
+		n := &l.st.nodes[i]
+		if (n.kind == record.TypeLot || n.kind == record.TypeMemory) && !n.dead && !n.expiredAt(nowS) && n.scope != 0 {
+			live[ID(n.scope)]++
+		}
+	}
+	var out []ScopeInfo
+	for sc, n := range l.st.scopes {
+		if !l.st.node(sc).dead {
+			out = append(out, ScopeInfo{Path: l.st.path(sc), Kind: n.kind, Live: live[sc]})
+		}
+	}
+	slices.SortFunc(out, func(a, b ScopeInfo) int { return strings.Compare(a.Path, b.Path) })
+	return out
 }

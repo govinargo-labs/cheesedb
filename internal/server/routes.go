@@ -39,8 +39,12 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /v1/recall", s.withAgent(s.recall))
 	m.HandleFunc("POST /v1/recall/preview", s.withAgent(s.wouldRecall))
 	m.HandleFunc("POST /v1/compact", s.withAgent(s.compact))
+	m.HandleFunc("POST /v1/expire", s.withAgent(s.expireNow))
 	m.HandleFunc("POST /v1/verify", s.withAgent(s.verify))
 	m.HandleFunc("GET /v1/report", s.withAgent(s.report))
+	m.HandleFunc("GET /v1/scopes", s.withAgent(s.listScopes))
+	m.HandleFunc("POST /v1/scopes", s.withAgent(s.createScope))
+	m.HandleFunc("DELETE /v1/scopes/{path...}", s.withAgent(s.eraseScope))
 
 	m.HandleFunc("GET /v1/indexes", s.withAgent(s.indexes))
 	m.HandleFunc("PUT /v1/indexes/{name}", s.withAgent(s.createIndex))
@@ -87,15 +91,23 @@ func (s *Server) addLot(w http.ResponseWriter, r *http.Request, a *cheesedb.Agen
 func (s *Server) remember(w http.ResponseWriter, r *http.Request, a *cheesedb.Agent) {
 	var in struct {
 		content
-		Legs []cheesedb.Leg `json:"legs"`
+		Legs    []cheesedb.Leg `json:"legs"`
+		Summary bool           `json:"summary"` // the text summarizes the ids in its one leg
 	}
 	if !s.readJSON(w, r, &in) {
 		return
 	}
 	data, err := in.bytes()
+	if err == nil && in.Summary && len(in.Legs) != 1 {
+		err = badRequest("a summary takes its sources as one leg, e.g. [[3,4,5]]")
+	}
 	if err == nil {
 		var id cheesedb.ID
-		id, err = a.Remember(data, in.Legs...)
+		if in.Summary {
+			id, err = a.Summarize(data, in.Legs[0]...)
+		} else {
+			id, err = a.Remember(data, in.Legs...)
+		}
 		if err == nil {
 			writeJSON(w, http.StatusOK, map[string]any{"id": id})
 			return
@@ -118,7 +130,18 @@ func (s *Server) active(w http.ResponseWriter, r *http.Request, a *cheesedb.Agen
 		s.writeErr(w, err)
 		return
 	}
-	ids, err := a.Active() // ascending
+	from, err := queryInt(r, "from", 0, 1, -1)
+	if err != nil {
+		s.writeErr(w, err)
+		return
+	}
+	q := r.URL.Query()
+	f, err := filterOf(q.Get("since"), q.Get("until"), q.Get("source_type"), cheesedb.ID(from))
+	if err != nil {
+		s.writeErr(w, err)
+		return
+	}
+	ids, err := a.ActiveWhere(f) // ascending
 	if err != nil {
 		s.writeErr(w, err)
 		return
@@ -137,6 +160,25 @@ func (s *Server) active(w http.ResponseWriter, r *http.Request, a *cheesedb.Agen
 	writeJSON(w, http.StatusOK, out)
 }
 
+// filterOf builds a cheesedb.Filter from request values: since and until
+// in any form cheesedb.ParseWhen reads ("7d", "2025-06-01", RFC 3339).
+func filterOf(since, until, sourceType string, from cheesedb.ID) (cheesedb.Filter, error) {
+	f := cheesedb.Filter{SourceType: sourceType, From: from}
+	now := time.Now()
+	var err error
+	if since != "" {
+		if f.Since, err = cheesedb.ParseWhen(since, now); err != nil {
+			return f, err
+		}
+	}
+	if until != "" {
+		if f.Until, err = cheesedb.ParseWhen(until, now); err != nil {
+			return f, err
+		}
+	}
+	return f, nil
+}
+
 func (s *Server) get(w http.ResponseWriter, r *http.Request, a *cheesedb.Agent) {
 	id, err := pathID(r)
 	if err != nil {
@@ -148,7 +190,32 @@ func (s *Server) get(w http.ResponseWriter, r *http.Request, a *cheesedb.Agent) 
 		s.writeErr(w, err)
 		return
 	}
-	out := map[string]any{"id": it.ID, "kind": kindName(it.Kind), "alive": it.Alive, "redacted": it.Redacted}
+	out := map[string]any{"id": it.ID, "kind": kindName(it.Kind), "alive": it.Alive, "redacted": it.Redacted,
+		"scope": it.Scope, "written": it.Written}
+	if it.Kind == cheesedb.KindMemory {
+		out["role"] = "memory"
+		if it.Role == cheesedb.RoleSummary {
+			out["role"] = "summary"
+		}
+	}
+	if it.Kind == cheesedb.KindMemory {
+		legs := it.Legs
+		if legs == nil {
+			legs = []cheesedb.Leg{}
+		}
+		out["legs"] = legs
+		if it.Hidden > 0 {
+			out["hidden_parents"] = it.Hidden
+		}
+	} else {
+		out["source_type"] = it.SourceType
+	}
+	if it.Expires != 0 {
+		out["expires"] = it.Expires
+	}
+	if it.Expired {
+		out["expired"] = true
+	}
 	if it.Data != nil {
 		if utf8.Valid(it.Data) {
 			out["text"] = string(it.Data)
@@ -157,6 +224,80 @@ func (s *Server) get(w http.ResponseWriter, r *http.Request, a *cheesedb.Agent) 
 		}
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// expireNow records every expiry that has passed (Agent.Expire), without
+// waiting for the once-a-minute run.
+func (s *Server) expireNow(w http.ResponseWriter, r *http.Request, a *cheesedb.Agent) {
+	n, err := a.Expire()
+	if err != nil {
+		s.writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"expired": n})
+}
+
+// createScope creates a scope: {"path": "acme", "kind": "tenant"}, kind
+// plain, tenant or shared. Only without Cheesedb-Scope (need_root).
+func (s *Server) createScope(w http.ResponseWriter, r *http.Request, a *cheesedb.Agent) {
+	var in struct {
+		Path string `json:"path"`
+		Kind string `json:"kind"`
+	}
+	if !s.readJSON(w, r, &in) {
+		return
+	}
+	kinds := map[string]cheesedb.ScopeKind{"plain": cheesedb.ScopePlain, "tenant": cheesedb.ScopeTenant, "shared": cheesedb.ScopeShared}
+	k, ok := kinds[in.Kind]
+	if !ok {
+		s.writeErr(w, badRequest("kind must be plain, tenant or shared"))
+		return
+	}
+	if err := a.CreateScope(in.Path, k); err != nil {
+		s.writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"path": in.Path, "kind": in.Kind})
+}
+
+// listScopes lists the scopes the request can see (Agent.Scopes):
+// {"scopes": [{"path", "kind", "live"}]}.
+func (s *Server) listScopes(w http.ResponseWriter, r *http.Request, a *cheesedb.Agent) {
+	scopes, err := a.Scopes()
+	if err != nil {
+		s.writeErr(w, err)
+		return
+	}
+	out := []map[string]any{}
+	for _, sc := range scopes {
+		out = append(out, map[string]any{"path": sc.Path, "kind": scopeKindName(sc.Kind), "live": sc.Live})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"scopes": out})
+}
+
+func scopeKindName(k cheesedb.ScopeKind) string {
+	switch k {
+	case cheesedb.ScopeTenant:
+		return "tenant"
+	case cheesedb.ScopeShared:
+		return "shared"
+	}
+	return "plain"
+}
+
+// eraseScope erases a scope and everything in it (Agent.EraseScope):
+// DELETE /v1/scopes/customers/acme. Only without Cheesedb-Scope
+// (need_root). It answers with the memories that died.
+func (s *Server) eraseScope(w http.ResponseWriter, r *http.Request, a *cheesedb.Agent) {
+	removed, err := a.EraseScope(r.PathValue("path"))
+	if err != nil {
+		s.writeErr(w, err)
+		return
+	}
+	if removed == nil {
+		removed = []cheesedb.ID{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"removed": removed})
 }
 
 func kindName(k cheesedb.Kind) string {
@@ -207,12 +348,25 @@ func (s *Server) recall(w http.ResponseWriter, r *http.Request, a *cheesedb.Agen
 		s.writeErr(w, badRequest(`reason must be "untrusted" or "erase"`))
 		return
 	}
-	removed, err := a.Recall(in.ID, mode, reason)
+	res, err := a.RecallCount(in.ID, mode, reason)
 	if err != nil {
 		s.writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"removed": nonNil(removed)})
+	removed := res.Removed
+	// Summaries that lost a source, with the sources left: the caller
+	// may write new ones (POST /v1/memories with summary true). cheesedb
+	// writes none itself.
+	type rewrite struct {
+		Summary cheesedb.ID   `json:"summary"`
+		Sources []cheesedb.ID `json:"sources"`
+	}
+	rw, _ := a.Rewritable(in.ID, removed) // the recall is done; an error here only loses the advice
+	out := make([]rewrite, len(rw))
+	for i, x := range rw {
+		out[i] = rewrite{x.Summary, x.Sources}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"removed": nonNil(removed), "elsewhere": res.Elsewhere, "rewrite": out})
 }
 
 func (s *Server) wouldRecall(w http.ResponseWriter, r *http.Request, a *cheesedb.Agent) {
@@ -229,12 +383,14 @@ func (s *Server) wouldRecall(w http.ResponseWriter, r *http.Request, a *cheesedb
 		s.writeErr(w, err)
 		return
 	}
-	removed, err := a.WouldRecall(in.ID, mode)
+	// elsewhere counts what a scoped request would remove outside its
+	// view, so whoever confirms it is not told "nothing" when it is not.
+	res, err := a.WouldRecallCount(in.ID, mode)
 	if err != nil {
 		s.writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"removed": nonNil(removed)})
+	writeJSON(w, http.StatusOK, map[string]any{"removed": nonNil(res.Removed), "elsewhere": res.Elsewhere})
 }
 
 func (s *Server) compact(w http.ResponseWriter, r *http.Request, a *cheesedb.Agent) {
@@ -272,6 +428,9 @@ func reportJSON(rep cheesedb.Report) map[string]any {
 		"resumed_rollover": rep.ResumedRollover,
 		"finished_erase":   rep.FinishedErase,
 		"unfinished_erase": rep.UnfinishedErase,
+	}
+	if rep.ClockAhead > 0 {
+		out["clock_ahead_ms"] = rep.ClockAhead.Milliseconds()
 	}
 	if rep.EraseErr != nil {
 		out["erase_error"] = withoutPaths(rep.EraseErr.Error())
@@ -342,8 +501,12 @@ func (s *Server) embed(w http.ResponseWriter, r *http.Request, a *cheesedb.Agent
 
 func (s *Server) search(w http.ResponseWriter, r *http.Request, a *cheesedb.Agent) {
 	var in struct {
-		Vector []float32 `json:"vector"`
-		K      *int      `json:"k"`
+		Vector     []float32   `json:"vector"`
+		K          *int        `json:"k"`
+		Since      string      `json:"since"`
+		Until      string      `json:"until"`
+		SourceType string      `json:"source_type"`
+		From       cheesedb.ID `json:"from"`
 	}
 	if !s.readJSON(w, r, &in) {
 		return
@@ -356,7 +519,12 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request, a *cheesedb.Agen
 		s.writeErr(w, badRequest("k must be 1 to %d", maxK))
 		return
 	}
-	hits, err := a.Search(r.PathValue("name"), in.Vector, k)
+	f, err := filterOf(in.Since, in.Until, in.SourceType, in.From)
+	if err != nil {
+		s.writeErr(w, err)
+		return
+	}
+	hits, err := a.SearchWhere(r.PathValue("name"), in.Vector, k, f)
 	if err != nil {
 		s.writeErr(w, err)
 		return

@@ -31,6 +31,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -81,7 +82,8 @@ func List(h Host) []Tool {
 				"Use remember with legs for those, or a recall of the original source will miss the copy.",
 			InputSchema: json.RawMessage(`{"type":"object","properties":{` +
 				`"source_type":{"type":"string","description":"what kind of source, e.g. user_message, web_page, weather_tool"},` +
-				`"text":{"type":"string","description":"the source's content"}},` +
+				`"text":{"type":"string","description":"the source's content"},` +
+				`"ttl":{"type":"string","description":"optional: how long to keep it, e.g. 30d or 12h; after that it is forgotten. Leave out to keep it"}},` +
 				`"required":["source_type","text"],"additionalProperties":false}`),
 		},
 		{
@@ -89,10 +91,14 @@ func List(h Host) []Tool {
 			Description: "Store something you learned, with the ids of the lots or memories it came from. " +
 				"legs lists the independent ways you learned it; each leg needs all of its ids. " +
 				`[[3]] means "from 3"; [[1],[2]] means "from 1, or separately from 2"; [[4,6]] means "needs both 4 and 6". ` +
-				"If a source is recalled, everything learned only from it is removed.",
+				"If a source is recalled, everything learned only from it is removed. " +
+				"For a summary of several sources, pass summary true and all their ids in one leg, e.g. [[3,4,5]]: " +
+				"it is removed when any of them is recalled, and the recall tells you which are left to write a new one from.",
 			InputSchema: json.RawMessage(`{"type":"object","properties":{` +
 				`"text":{"type":"string","description":"what you learned"},` +
-				`"legs":{"type":"array","minItems":1,"items":{"type":"array","minItems":1,"items":{"type":"integer","minimum":1}}}},` +
+				`"legs":{"type":"array","minItems":1,"items":{"type":"array","minItems":1,"items":{"type":"integer","minimum":1}}},` +
+				`"summary":{"type":"boolean","description":"true if text summarizes the ids in legs"},` +
+				`"ttl":{"type":"string","description":"optional: how long to keep it, e.g. 30d or 12h; after that it is forgotten. Leave out to keep it"}},` +
 				`"required":["text","legs"],"additionalProperties":false}`),
 		},
 		{
@@ -120,10 +126,12 @@ func List(h Host) []Tool {
 		{
 			Name: "list_memories",
 			Description: "List the memories you still have, newest first, one per line as id: text. " +
-				"If there are more, the last line says which before value fetches the next page.",
+				"If there are more, the last line says which before value fetches the next page. " +
+				"The optional since, until, source_type and from narrow the list.",
 			InputSchema: json.RawMessage(`{"type":"object","properties":{` +
 				`"limit":{"type":"integer","minimum":1,"maximum":200,"description":"default 50"},` +
-				`"before":{"type":"integer","minimum":1,"description":"only memories with a smaller id"}},` +
+				`"before":{"type":"integer","minimum":1,"description":"only memories with a smaller id"},` +
+				filterSchema + `},` +
 				`"additionalProperties":false}`),
 		},
 	}
@@ -131,14 +139,48 @@ func List(h Host) []Tool {
 		list = append(list, Tool{
 			Name: "search",
 			Description: "Find the memories closest in meaning to a question or topic, best match first, one per line as id: text. " +
-				"Recalled memories never appear. Use it before answering from memory.",
+				"Recalled memories never appear. Use it before answering from memory. " +
+				"The optional since, until, source_type and from narrow the search.",
 			InputSchema: json.RawMessage(`{"type":"object","properties":{` +
 				`"query":{"type":"string","description":"what you want to know about"},` +
-				`"limit":{"type":"integer","minimum":1,"maximum":50,"description":"default 10"}},` +
+				`"limit":{"type":"integer","minimum":1,"maximum":50,"description":"default 10"},` +
+				filterSchema + `},` +
 				`"required":["query"],"additionalProperties":false}`),
 		})
 	}
 	return list
+}
+
+// filterSchema is the optional filter arguments of list_memories and
+// search: plain fields, no operators, so a model fills them in easily.
+const filterSchema = `"since":{"type":"string","description":"optional: only what was written since then: an age such as 7d or 12h, or a date such as 2025-06-01"},` +
+	`"until":{"type":"string","description":"optional: only what was written before then, same forms as since"},` +
+	`"source_type":{"type":"string","description":"optional: only sources of this type (as given to add_lot, e.g. email) and what was learned from them"},` +
+	`"from":{"type":"integer","minimum":1,"description":"optional: only this lot or memory and what was learned from it"}`
+
+// filterIn is the filter arguments as a tool receives them.
+type filterIn struct {
+	Since      string      `json:"since"`
+	Until      string      `json:"until"`
+	SourceType string      `json:"source_type"`
+	From       cheesedb.ID `json:"from"`
+}
+
+func (in filterIn) filter() (cheesedb.Filter, error) {
+	f := cheesedb.Filter{SourceType: in.SourceType, From: in.From}
+	now := time.Now()
+	var err error
+	if in.Since != "" {
+		if f.Since, err = cheesedb.ParseWhen(in.Since, now); err != nil {
+			return f, err
+		}
+	}
+	if in.Until != "" {
+		if f.Until, err = cheesedb.ParseWhen(in.Until, now); err != nil {
+			return f, err
+		}
+	}
+	return f, nil
 }
 
 // Instructions returns the server instructions: how the tools fit
@@ -149,7 +191,8 @@ func List(h Host) []Tool {
 func Instructions(h Host) string {
 	s := "This is your long-term memory. Before you remember anything, add each new source you read as a lot. " +
 		"Always give remember the ids it was learned from; a conclusion links to the memories it is based on, never to a new lot. " +
-		"If a source turns out to be wrong, recall it."
+		"If a source turns out to be wrong, recall it. " +
+		"When a recall says a summary lost a source, write a new summary from the sources it names and store it with remember, summary true."
 	if h.Embed != nil {
 		s += " To find what you already know about something, use search." +
 			" When the user asks you to forget something described in words, search for it, show the user what you found," +
@@ -195,6 +238,7 @@ func addLot(a *cheesedb.Agent, args []byte) (string, error) {
 	var in struct {
 		SourceType string `json:"source_type"`
 		Text       string `json:"text"`
+		TTL        string `json:"ttl"`
 	}
 	if err := decode(args, &in); err != nil {
 		return "", err
@@ -202,6 +246,11 @@ func addLot(a *cheesedb.Agent, args []byte) (string, error) {
 	if in.SourceType == "" || in.Text == "" {
 		return "", errors.New("add_lot needs source_type and text")
 	}
+	a, done, err := withTTL(a, in.TTL)
+	if err != nil {
+		return "", err
+	}
+	defer done()
 	id, err := a.AddLot(in.SourceType, []byte(in.Text))
 	if err != nil {
 		return "", err
@@ -211,14 +260,21 @@ func addLot(a *cheesedb.Agent, args []byte) (string, error) {
 
 func remember(h Host, args []byte) (string, error) {
 	var in struct {
-		Text string         `json:"text"`
-		Legs []cheesedb.Leg `json:"legs"`
+		Text    string         `json:"text"`
+		Legs    []cheesedb.Leg `json:"legs"`
+		Summary bool           `json:"summary"`
+		TTL     string         `json:"ttl"`
 	}
 	if err := decode(args, &in); err != nil {
 		return "", err
 	}
 	if in.Text == "" || len(in.Legs) == 0 {
 		return "", errors.New("remember needs text and at least one leg, e.g. legs [[3]]")
+	}
+	if in.TTL != "" {
+		if _, err := cheesedb.ParseTTL(in.TTL); err != nil {
+			return "", err // before the embedding model is called
+		}
 	}
 	var vec []float32
 	var embedErr error
@@ -230,12 +286,28 @@ func remember(h Host, args []byte) (string, error) {
 		return "", err
 	}
 	defer done()
-	// The engine itself rejects empty legs, repeated ids and dead parents.
-	id, err := a.Remember([]byte(in.Text), in.Legs...)
+	w, wdone, err := withTTL(a, in.TTL)
 	if err != nil {
 		return "", err
 	}
-	out := fmt.Sprintf("memory %d", id)
+	defer wdone()
+	// The engine itself rejects empty legs, repeated ids and dead parents.
+	var id cheesedb.ID
+	out := "memory"
+	if in.Summary {
+		// A summary needs every source it summarizes: one leg.
+		if len(in.Legs) != 1 {
+			return "", errors.New("a summary takes its sources as one leg, e.g. legs [[3,4,5]]")
+		}
+		id, err = w.Summarize([]byte(in.Text), in.Legs[0]...)
+		out = "summary"
+	} else {
+		id, err = w.Remember([]byte(in.Text), in.Legs...)
+	}
+	if err != nil {
+		return "", err
+	}
+	out = fmt.Sprintf("%s %d", out, id)
 	if h.Embed == nil {
 		return out, nil
 	}
@@ -252,12 +324,34 @@ func remember(h Host, args []byte) (string, error) {
 	return out, nil
 }
 
+// withTTL returns a handle whose writes expire after ttl ("30d"), or a
+// itself if ttl is empty, and a function that closes it.
+func withTTL(a *cheesedb.Agent, ttl string) (*cheesedb.Agent, func(), error) {
+	if ttl == "" {
+		return a, func() {}, nil
+	}
+	d, err := cheesedb.ParseTTL(ttl)
+	if err != nil {
+		return nil, nil, err
+	}
+	h, err := a.TTL(d)
+	if err != nil {
+		return nil, nil, err
+	}
+	return h, func() { h.Close() }, nil
+}
+
 func search(h Host, args []byte) (string, error) {
 	var in struct {
 		Query string `json:"query"`
 		Limit int    `json:"limit"`
+		filterIn
 	}
 	if err := decode(args, &in); err != nil {
+		return "", err
+	}
+	f, err := in.filter()
+	if err != nil {
 		return "", err
 	}
 	if in.Query == "" {
@@ -269,7 +363,7 @@ func search(h Host, args []byte) (string, error) {
 	if in.Limit < 0 || in.Limit > 50 {
 		return "", errors.New("limit must be 1 to 50")
 	}
-	found, err := Find(h, in.Query, in.Limit)
+	found, err := FindWhere(h, in.Query, in.Limit, f)
 	if errors.Is(err, cheesedb.ErrNoIndex) {
 		return NothingYet, nil
 	} else if err != nil {
@@ -301,6 +395,11 @@ type Found struct {
 // results to a model themselves (cheesedb ask). It returns
 // cheesedb.ErrNoIndex when nothing is searchable yet.
 func Find(h Host, query string, limit int) ([]Found, error) {
+	return FindWhere(h, query, limit, cheesedb.Filter{})
+}
+
+// FindWhere is Find among the memories that match f.
+func FindWhere(h Host, query string, limit int, f cheesedb.Filter) ([]Found, error) {
 	if h.Embed == nil {
 		return nil, errors.New("search needs an embedding model")
 	}
@@ -316,7 +415,7 @@ func Find(h Host, query string, limit int) ([]Found, error) {
 	if err := useIndex(a, h.Embed.Model(), len(vec), false); err != nil {
 		return nil, err
 	}
-	hits, err := a.Search(Index, vec, limit)
+	hits, err := a.SearchWhere(Index, vec, limit, f)
 	if err != nil {
 		return nil, err
 	}
@@ -572,15 +671,41 @@ func recall(h Host, args []byte) (string, error) {
 		if p.code != in.Confirm {
 			return stale + p.forModel(), nil
 		}
-		removed, err := a.Recall(in.ID, mode, reason)
+		res, err := a.RecallCount(in.ID, mode, reason)
 		if err != nil {
 			return "", err
 		}
+		removed := res.Removed
+		var out string
 		if len(removed) == 0 {
-			return fmt.Sprintf("recalled %d; no memories removed", in.ID), nil
+			out = fmt.Sprintf("recalled %d; no memories removed", in.ID)
+		} else {
+			out = fmt.Sprintf("recalled %d; memories removed: %s", in.ID, joinIDs(removed))
 		}
-		return fmt.Sprintf("recalled %d; memories removed: %s", in.ID, joinIDs(removed)), nil
+		if res.Elsewhere > 0 {
+			out += fmt.Sprintf("; also %d outside this scope", res.Elsewhere)
+		}
+		if len(removed) == 0 {
+			return out, nil
+		}
+		rw, err := a.Rewritable(in.ID, removed)
+		if err != nil {
+			return out, nil // the recall is done; only the advice is missing
+		}
+		return out + rewriteAdvice(rw), nil
 	})
+}
+
+// rewriteAdvice tells the model, for each summary that lost a source,
+// how to write a new one. cheesedb never writes it: the model does.
+func rewriteAdvice(rw []cheesedb.Rewrite) string {
+	var b strings.Builder
+	for _, r := range rw {
+		ids := joinIDs(r.Sources)
+		fmt.Fprintf(&b, "\nSummary %d lost a source. Read %s with get, write a new summary of them, "+
+			"and store it with remember, summary true, legs [[%s]].", r.Summary, ids, strings.ReplaceAll(ids, " ", ""))
+	}
+	return b.String()
 }
 
 // withAgent opens h's agent, runs f on it and closes it again.
@@ -611,15 +736,17 @@ type recallPlan struct {
 	what  string   // the target, as `lot 3 "I live in Pune"`
 	n     int      // how many memories it would remove
 	lines []string // the first previewLines of them, as `4: "Pune is rainy"`
+	other int      // how many more outside the handle's scope, unnamed
 	erase bool
 	code  string
 }
 
 func planRecall(a *cheesedb.Agent, id cheesedb.ID, mode cheesedb.Mode, reason cheesedb.Reason) (recallPlan, error) {
-	removed, err := a.WouldRecall(id, mode) // also refuses an id that is not a lot or memory
+	res, err := a.WouldRecallCount(id, mode) // also refuses an id that is not a lot or memory
 	if err != nil {
 		return recallPlan{}, err
 	}
+	removed := res.Removed
 	it, err := a.Get(id)
 	if err != nil {
 		return recallPlan{}, err
@@ -629,7 +756,7 @@ func planRecall(a *cheesedb.Agent, id cheesedb.ID, mode cheesedb.Mode, reason ch
 		kind = "lot"
 	}
 	// Texts are quoted, so a memory cannot fake a line of the preview.
-	p := recallPlan{what: fmt.Sprintf("%s %d %q", kind, id, clip(show(it))), n: len(removed), erase: reason == cheesedb.Erase}
+	p := recallPlan{what: fmt.Sprintf("%s %d %q", kind, id, clip(show(it))), n: len(removed), other: res.Elsewhere, erase: reason == cheesedb.Erase}
 	for _, r := range removed[:min(len(removed), previewLines)] {
 		ri, err := a.Get(r)
 		if err != nil {
@@ -639,6 +766,7 @@ func planRecall(a *cheesedb.Agent, id cheesedb.ID, mode cheesedb.Mode, reason ch
 	}
 	b := binary.LittleEndian.AppendUint64(nil, uint64(id))
 	b = append(b, byte(mode), byte(reason))
+	b = binary.LittleEndian.AppendUint64(b, uint64(p.other)) // a code for "nothing elsewhere" must not fit "3 elsewhere"
 	for _, r := range removed {
 		b = binary.LittleEndian.AppendUint64(b, uint64(r))
 	}
@@ -654,7 +782,11 @@ func (p recallPlan) effect() string {
 	fmt.Fprintf(&b, "Recalling %s would remove ", p.what)
 	switch p.n {
 	case 0:
-		b.WriteString("no memories.")
+		if p.other > 0 {
+			b.WriteString("no memories in this scope.")
+		} else {
+			b.WriteString("no memories.")
+		}
 	case 1:
 		b.WriteString("1 memory:")
 	default:
@@ -665,6 +797,13 @@ func (p recallPlan) effect() string {
 	}
 	if more := p.n - len(p.lines); more > 0 {
 		fmt.Fprintf(&b, "\n  and %d more", more)
+	}
+	switch p.other {
+	case 0:
+	case 1:
+		b.WriteString("\nIt would also remove 1 memory outside this scope, built on it there.")
+	default:
+		fmt.Fprintf(&b, "\nIt would also remove %d memories outside this scope, built on it there.", p.other)
 	}
 	if p.erase {
 		b.WriteString("\nIts text, and the text of everything removed with it, is deleted from disk.")
@@ -706,6 +845,8 @@ func get(a *cheesedb.Agent, args []byte) (string, error) {
 	kind, state := "memory", "alive"
 	if it.Kind == cheesedb.KindLot {
 		kind = "lot"
+	} else if it.Role == cheesedb.RoleSummary {
+		kind = "summary"
 	}
 	if !it.Alive {
 		state = "recalled"
@@ -717,8 +858,13 @@ func listMemories(a *cheesedb.Agent, args []byte) (string, error) {
 	var in struct {
 		Limit  int         `json:"limit"`
 		Before cheesedb.ID `json:"before"`
+		filterIn
 	}
 	if err := decode(args, &in); err != nil {
+		return "", err
+	}
+	f, err := in.filter()
+	if err != nil {
 		return "", err
 	}
 	if in.Limit == 0 {
@@ -727,7 +873,7 @@ func listMemories(a *cheesedb.Agent, args []byte) (string, error) {
 	if in.Limit < 0 || in.Limit > 200 {
 		return "", errors.New("limit must be 1 to 200")
 	}
-	ids, err := a.Active() // live memories, oldest first
+	ids, err := a.ActiveWhere(f) // live memories, oldest first
 	if err != nil {
 		return "", err
 	}

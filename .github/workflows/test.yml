@@ -1,8 +1,8 @@
 name: test
 
+# Every push to any branch, and every pull request.
 on:
   push:
-    branches: [main]
   pull_request:
 
 # The jobs only read the code, so the token needs no write access.
@@ -45,5 +45,39 @@ jobs:
           cache: false # no dependencies, so no go.sum to key a cache on
       - run: go install honnef.co/go/tools/cmd/staticcheck@v0.8.2 # 2026.2.2
       - run: go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
+      - run: go install github.com/securego/gosec/v2/cmd/gosec@v2.30.0
       - run: staticcheck ./...
       - run: govulncheck ./...
+      # Security-focused static analysis. -exclude-dir skips the separate
+      # bench module. Report only for now (-no-fail): the first run lists
+      # about 80 findings, the checked ones false alarms, and the integer
+      # conversions (G115) still need a one-by-one review; once that is done,
+      # drop -no-fail so a new finding fails the job.
+      - run: gosec -quiet -no-fail -exclude-dir=bench ./...
+
+  # Go's built-in fuzzing, a short run of each fuzz target on every push.
+  # A crash fails the job and its input is uploaded, so it can be added to
+  # testdata/fuzz as a regression case.
+  fuzz:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - { pkg: ./internal/record, name: FuzzDecode }
+          - { pkg: ./internal/logfile, name: FuzzDecodePosition }
+          - { pkg: ./internal/ledger, name: FuzzDecodeSnapshot }
+          - { pkg: ./internal/ledger, name: FuzzDecodeStructure }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: go test -run='^$' -fuzz='^${{ matrix.target.name }}$' -fuzztime=60s ${{ matrix.target.pkg }}
+      - if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: fuzz-crash-${{ matrix.target.name }}
+          path: '**/testdata/fuzz/**'
+          if-no-files-found: ignore

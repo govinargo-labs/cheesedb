@@ -44,7 +44,7 @@ func agentHost(name string) (tools.Host, error) {
 	open := func() (*cheesedb.Store, *cheesedb.Agent, error) {
 		s, a, err := openAgent(dataDir, name)
 		if err == nil {
-			if rep := a.Report(); rep.DroppedBytes > 0 || rep.ResumedRollover || rep.FinishedErase > 0 || rep.UnfinishedErase > 0 {
+			if rep := a.Report(); rep.Notable() {
 				fmt.Printf("note: opening found %+v\n", rep)
 			}
 		}
@@ -55,6 +55,8 @@ func agentHost(name string) (tools.Host, error) {
 
 // rememberCommand: cheesedb remember <agent> "<text>" <legs>...
 func rememberCommand(args []string) error {
+	summary := slices.Contains(args, "--summary")
+	args = slices.DeleteFunc(args, func(s string) bool { return s == "--summary" })
 	if len(args) < 3 {
 		return errors.New(`remember needs <agent> "<text>" and at least one <leg>`)
 	}
@@ -62,11 +64,14 @@ func rememberCommand(args []string) error {
 	if err != nil {
 		return err
 	}
+	if summary && len(legs) != 1 {
+		return errors.New(`remember --summary takes its sources as one list joined by commas, e.g. 3,4,5`)
+	}
 	h, err := agentHost(args[0])
 	if err != nil {
 		return err
 	}
-	in, _ := json.Marshal(map[string]any{"text": args[1], "legs": legs})
+	in, _ := json.Marshal(map[string]any{"text": args[1], "legs": legs, "summary": summary})
 	out, err := tools.Call(h, "remember", in)
 	if err == nil {
 		fmt.Println(out)
@@ -111,7 +116,11 @@ func askCommand(args []string) error {
 	if err != nil {
 		return err
 	}
-	found, err := tools.Find(h, args[1], limit)
+	f, err := filter()
+	if err != nil {
+		return err
+	}
+	found, err := tools.FindWhere(h, args[1], limit, f)
 	if errors.Is(err, cheesedb.ErrNoIndex) {
 		return errors.New(tools.NothingYet)
 	} else if err != nil {
@@ -226,12 +235,12 @@ func preview(name string, id cheesedb.ID) ([]string, error) {
 }
 
 func previewOf(a *cheesedb.Agent, id cheesedb.ID) ([]string, error) {
-	ids, err := a.WouldRecall(id, cheesedb.Fair)
+	res, err := a.WouldRecallCount(id, cheesedb.Fair)
 	if err != nil {
 		return nil, err
 	}
-	lines := make([]string, 0, len(ids))
-	for _, x := range ids {
+	lines := make([]string, 0, len(res.Removed))
+	for _, x := range res.Removed {
 		it, err := a.Get(x)
 		if err != nil {
 			return nil, err
@@ -242,6 +251,11 @@ func previewOf(a *cheesedb.Agent, id cheesedb.ID) ([]string, error) {
 		} else {
 			lines = append(lines, line)
 		}
+	}
+	// With --scope, what other scopes built on it goes too: say how much,
+	// and the "changed meanwhile" check covers this line as well.
+	if res.Elsewhere > 0 {
+		lines = append(lines, fmt.Sprintf("and %d more outside this scope", res.Elsewhere))
 	}
 	return lines, nil
 }
@@ -296,7 +310,12 @@ func searchCommand(args []string) error {
 	if err != nil {
 		return err
 	}
-	in, _ := json.Marshal(map[string]any{"query": args[1], "limit": limit})
+	fa, err := filterArgs()
+	if err != nil {
+		return err
+	}
+	fa["query"], fa["limit"] = args[1], limit
+	in, _ := json.Marshal(fa)
 	out, err := tools.Call(h, "search", in)
 	if err == nil {
 		fmt.Println(out)

@@ -100,7 +100,7 @@ func rowsOf(t *testing.T, l *Ledger) []ID {
 	if err := l.load(ix); err != nil {
 		t.Fatal(err)
 	}
-	hits, err := ix.idx.Search(storedVec(), 1<<20, ix.readVector)
+	hits, err := ix.idx.Search(storedVec(), 1<<20, ix.readVector, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -535,7 +535,7 @@ func TestBrokenIndexIsolated(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			lg.AppendBatch([]logfile.Entry{{Type: record.TypeLot, Structure: encodeLot("x"), Data: []byte("x")}})
+			lg.AppendBatch([]logfile.Entry{{Type: record.TypeLot, Structure: encodeLot(place{}, "x"), Data: []byte("x")}})
 			lg.Close()
 		},
 	}

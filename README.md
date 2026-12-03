@@ -265,11 +265,11 @@ The model gets five tools, and a sixth, `search`, when an embedding model is set
 | Tool | What it does |
 |---|---|
 | `add_lot` | Registers a new outside source (a user message, a web page, a tool result) and returns its id. |
-| `remember` | Stores something learned, with `legs`: the ids of the lots or memories it came from. |
+| `remember` | Stores something learned, with `legs`: the ids of the lots or memories it came from. `summary: true` marks a summary; `ttl` makes it expire. |
 | `recall` | Removes a lot or memory and everything that depended on it, in two calls (see below). The text is erased from disk unless the model passes `erase: false`. |
 | `get` | Reads one lot or memory by id. The text of a recalled item is never shown. |
-| `list_memories` | Lists the memories still alive, newest first, in pages. |
-| `search` | Finds the memories closest in meaning to a question, best first. Recalled memories never appear. |
+| `list_memories` | Lists the memories still alive, newest first, in pages; `since`, `until`, `source_type` and `from` narrow it. |
+| `search` | Finds the memories closest in meaning to a question, best first, with the same filters. Recalled memories never appear. |
 
 A recall cannot be undone, so `recall` takes two calls. The first removes nothing: it lists what would be removed and gives a confirm code, and the model is told to show you the list and call again with the code only if you agree. The code fits only that exact list: if anything changes in between, the model gets a new preview instead. If your app supports MCP elicitation (forms a server can show you), the second call also asks you directly, in a form the model cannot fill in, and nothing is removed without your tick. In other apps the two calls are a speed bump, not a lock: a model that ignores its instructions can make both. There, set `recall` to need your approval in the app's tool permissions.
 
@@ -283,6 +283,35 @@ Things to know before you rely on it:
 - **Each tool call opens the store and closes it again**, so a second app window or the `cheesedb` command can use it in between. The cost is the open time under [Limits](#limits): small for a young agent, about 0.09 s per call at 1M memories. A `search` also reloads the index: 9 ms at 1,000 memories, 0.74 s at 100,000, 7.5 s at 1M ([How it scales](#how-it-scales)).
 - Data lives in `~/.cheesedb`, or in `CHEESEDB_DIR` if the app starts the command with that variable set, as for every `cheesedb` command.
 
+## Scopes, expiry, summaries and filters
+
+**Scopes** split one agent into parts, such as one per customer. A handle limited to a scope writes there and sees only that scope, the scopes below it, and the scopes it cites (read only). Anything else answers "unknown id", as if it did not exist.
+
+```go
+root.CreateScope("customers/acme", cheesedb.ScopeTenant)  // a tenant: nothing outside may depend on it
+root.CreateScope("policies", cheesedb.ScopeShared)        // anyone may use it as a source
+acme, _ := root.Scope("customers/acme", "policies")       // writes to acme, reads acme + policies
+defer acme.Close()
+```
+
+A recall or erase inside a tenant never reaches outside it. `root.EraseScope("customers/acme")` erases a whole tenant for good: every item in it dies, and its text, vectors and scope names leave the disk, while `Verify` still passes. From the command line, use `cheesedb scope`, `--scope` / `--cite` on any command (`cheesedb --scope customers/acme mcp bot` gives a model only that scope) and `cheesedb erase-scope`. Over HTTP, use the `Cheesedb-Scope` and `Cheesedb-Cite` headers. A scope is a filter the program chooses, not a permission: the agent's token still opens everything.
+
+**Expiry.** `agent.TTL(30 * 24 * time.Hour)` (or `--ttl 30d`, or the MCP `ttl` argument) returns a handle whose writes are forgotten after 30 days. A memory never outlives the sources it was learned from. See the important note under [Limits](#limits): expiry hides the text at once but does not erase it.
+
+**Summaries.** `agent.Summarize(text, sources...)` stores a summary of several sources. If one source is recalled, the summary dies, because it holds that source's text. `agent.Rewritable` lists the sources still alive, so a new summary can be written from them. cheesedb never writes the summary itself and never calls a model for it. Over MCP, the recall reply tells the model which sources are left and how to store the new summary.
+
+**Filters.** `ActiveWhere` and `SearchWhere` take four plain fields, with no query language:
+- `Since` and `Until`: when an item was written;
+- `SourceType`: lots of that type, and what was learned from them;
+- `From`: one item, and everything learned from it.
+
+```go
+week := cheesedb.Filter{Since: time.Now().AddDate(0, 0, -7), SourceType: "email"}
+ids, _ := agent.ActiveWhere(week)  // memories from this week that came from emails
+```
+
+The same fields exist as `since`, `until`, `source_type` and `from` on the MCP tools `list_memories` and `search`, as `--since 7d`, `--type email` and `--from 12` on `active`, `search` and `ask`, and on the HTTP list and search routes.
+
 ## Concepts
 
 - **Lot:** a source the agent learned from (a user message, a web page, a tool result). The caller labels it; cheesedb does not judge sources.
@@ -290,6 +319,8 @@ Things to know before you rely on it:
 - **Leg:** one way a memory was learned. A leg holds while ALL its parents are alive; a memory may have several legs.
 - **Fair recall:** a memory survives while ANY of its legs holds.
 - **Strict recall:** a memory dies if the recalled source is ANYWHERE in its history.
+- **Scope:** a part of an agent, such as one customer. A **tenant** scope is closed: nothing outside it may depend on it. A **shared** scope may be used by any scope.
+- **Summary:** a memory built from several sources at once. When one of them is recalled, it can be rewritten from the rest.
 
 ## Guarantees
 
@@ -306,6 +337,8 @@ Design: [ARCHITECTURE.md](ARCHITECTURE.md). Security: [THREAT_MODEL.md](THREAT_M
 ## Limits
 
 Read these before relying on cheesedb.
+
+> **Important: expiry hides; it does not erase.** When a memory's time runs out (`--ttl`, `Agent.TTL`), it disappears at once from search, lists and answers, and the next command (or `cheesedb serve`, once a minute) records it as expired. Its text stays on disk until you run `compact`. If something must be gone from disk now, recall it with erase: `cheesedb recall <agent> <id> fair erase`.
 
 **Security**
 - **Tamper-evident, not tamper-proof (v1).** Anyone who can write the files can:
@@ -325,6 +358,7 @@ Read these before relying on cheesedb.
   - `Recall(..., Erase)` erases the text of the recalled source and of every dead memory below it before returning.
   - `Recall(..., Untrusted)` hides those memories from the agent, but their text stays in the files until `Compact()`, which runs only when you call it.
   - Memories still alive through another source keep their text.
+- **Erasing keeps the skeleton.** `Erase`, `Compact` and `EraseScope` remove text, vectors and scope names, but keep each record's id, its links, the scope tree's shape, its expiry and when it was written. So the log still shows that something existed, and when, but not what it said.
 - **Deleting is not secure erasure.** Earlier backups, snapshots and copies keep their data. SSDs and file systems (such as APFS) may keep old blocks after a file is removed.
 - **Agent names are compared byte by byte.** Two names that look the same but are encoded differently in Unicode are two different agents.
 
@@ -336,7 +370,7 @@ Read these before relying on cheesedb.
 - **The whole memory graph is kept in RAM:** about 205 bytes per memory. An agent's graph must fit in memory.
 - **About 200 durable writes per second per agent** on the test machine, limited by `fsync`. Different agents write in parallel.
 - **A damaged agent key file stops the whole store from opening.** It is reported rather than skipped, because skipping would hide that agent's data.
-- **Search is exact, and its index lives in RAM.** The index format may still change. Every question is compared with every vector, so search slows as an agent grows; every vector is kept in RAM at one byte per value (about 0.8 KB at 768 values), and the first search after opening reads the whole index from disk. Each `cheesedb` command and each MCP tool call opens the store again, so at 1M memories every search pays that load ([How it scales](#how-it-scales)). No keyword search and no filters yet.
+- **Search is exact, and its index lives in RAM.** The index format may still change. Every question is compared with every vector, so search slows as an agent grows; every vector is kept in RAM at one byte per value (about 0.8 KB at 768 values), and the first search after opening reads the whole index from disk. Each `cheesedb` command and each MCP tool call opens the store again, so at 1M memories every search pays that load ([How it scales](#how-it-scales)). No keyword search yet.
 - **A damaged index blocks `Erase` and `Compact` for that agent** until it is dropped, because they could not erase its vectors. So does a dropped index whose folder could not be deleted. The agent itself still opens and works. If a crash interrupted an erase and an index is damaged at the next open, the erase stays pending, text included, until the index is dropped and `Compact` runs (`Report().UnfinishedErase` says so).
 - **The embedding server sees what is remembered and searched.** The `cheesedb` command and MCP server send each new memory's text, and each search question, to the embedding server you set up. A local server keeps them on your machine; a hosted one keeps whatever its provider keeps, and an `Erase` cannot reach that copy.
 - **Older versions ignore indexes.** If a version without indexes erases a memory, its vectors stay on disk until a current version next loads the index. Do not use an older version on a store with indexes when erasure matters.

@@ -79,6 +79,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/govinargo-labs/cheesedb"
 )
@@ -105,6 +106,10 @@ Sources and memories
   cheesedb remember <agent> "<text>" <legs>  add a memory; each leg is ids joined
                                               by commas: "1 2" = from 1 OR 2,
                                               "4,5" = needs 4 AND 5
+  cheesedb remember --summary <agent> "<text>" <ids>
+                                              add a summary of ids joined by commas,
+                                              e.g. 3,4,5; if one is recalled, recall
+                                              lists the rest to write a new summary from
 
 Looking
   cheesedb show <agent>                       every lot and memory: alive? erased? text
@@ -124,6 +129,34 @@ Removing
                                               would go with it, erase after a yes
                                               (needs the embedding model)
   cheesedb compact <agent>                    erase the text of every dead record
+
+Scopes (parts of one agent, e.g. one per customer)
+  cheesedb scope <agent> <path> plain|tenant|shared
+                                              create a scope; a tenant's items can only be
+                                              used inside it, a shared one's by anyone
+  cheesedb scopes <agent>                     list the scopes, their kind and live items
+  cheesedb erase-scope <agent> <path>         erase a scope and everything in it, for good
+                                              (its text, vectors and names leave the disk)
+  cheesedb --scope <path> [--cite <path>]... <command> <agent> ...
+                                              any command, limited to that scope: writes go
+                                              there, and it sees only that scope, the scopes
+                                              below it and the cited ones (read only);
+                                              also for mcp: cheesedb --scope acme mcp bot
+
+Filters (active, search and ask)
+  --since 7d | 2025-06-01                     only what was written since then
+  --until 7d | 2025-06-01                     only what was written before then
+  --type email                                only sources of that type, and what was
+                                              learned from them
+  --from <id>                                 only that lot or memory and what was learned
+                                              from it
+
+Expiry
+  cheesedb <command> <agent> --ttl 30d ...    what the command writes is forgotten after
+                                              30 days (d, h, m or s): hidden at once, made
+                                              permanent by the next command or by expire;
+                                              the text stays on disk until compact
+  cheesedb expire <agent>                     record every expiry that has passed
 
 Checking
   cheesedb verify <agent>                     check the whole log, print the head fingerprint
@@ -176,12 +209,115 @@ func setDirs() error {
 	return nil
 }
 
+// scopeFlag and citeFlags come from --scope and --cite. When set, every
+// command works on a handle limited to that scope (Agent.Scope), MCP
+// included: the model then sees only that part of the agent.
+var (
+	scopeFlag string
+	citeFlags []string
+	ttlFlag   string // --ttl: what the command writes expires after this long
+
+	// filterFlags holds --since, --until, --type and --from, by the name
+	// of the MCP argument each one fills (since, until, source_type,
+	// from). Only active, search and ask take them.
+	filterFlags map[string]string
+)
+
+// filterFlagNames maps each filter flag to its MCP argument name.
+var filterFlagNames = map[string]string{"--since": "since", "--until": "until", "--type": "source_type", "--from": "from"}
+
+// filterArgs returns the filter flags as tool arguments (from as a number).
+func filterArgs() (map[string]any, error) {
+	out := map[string]any{}
+	for k, v := range filterFlags {
+		out[k] = v
+		if k == "from" {
+			n, err := strconv.ParseUint(v, 10, 64)
+			if err != nil || n == 0 {
+				return nil, fmt.Errorf("--from needs an id, got %q", v)
+			}
+			out[k] = n
+		}
+	}
+	return out, nil
+}
+
+// filter returns the filter flags as a cheesedb.Filter.
+func filter() (cheesedb.Filter, error) {
+	var f cheesedb.Filter
+	args, err := filterArgs()
+	if err != nil {
+		return f, err
+	}
+	now := time.Now()
+	if v, ok := args["since"].(string); ok {
+		if f.Since, err = cheesedb.ParseWhen(v, now); err != nil {
+			return f, err
+		}
+	}
+	if v, ok := args["until"].(string); ok {
+		if f.Until, err = cheesedb.ParseWhen(v, now); err != nil {
+			return f, err
+		}
+	}
+	f.SourceType = filterFlags["source_type"]
+	if n, ok := args["from"].(uint64); ok {
+		f.From = cheesedb.ID(n)
+	}
+	return f, nil
+}
+
+// takeScopeFlags removes "--scope <path>" and "--cite <path>" (each also
+// as --flag=path; --cite may repeat) from args, wherever they are, and
+// sets scopeFlag and citeFlags.
+func takeScopeFlags(args []string) ([]string, error) {
+	scopeFlag, citeFlags, ttlFlag, filterFlags = "", nil, "", map[string]string{}
+	var rest []string
+	for i := 0; i < len(args); i++ {
+		name, val, hasVal := strings.Cut(args[i], "=")
+		_, isFilter := filterFlagNames[name]
+		if name != "--scope" && name != "--cite" && name != "--ttl" && !isFilter {
+			rest = append(rest, args[i])
+			continue
+		}
+		if !hasVal {
+			if i+1 >= len(args) {
+				return nil, fmt.Errorf("%s needs a value; see: cheesedb help", name)
+			}
+			i++
+			val = args[i]
+		}
+		switch name {
+		case "--scope":
+			scopeFlag = val
+		case "--ttl":
+			ttlFlag = val
+		case "--cite":
+			citeFlags = append(citeFlags, val)
+		default:
+			filterFlags[filterFlagNames[name]] = val
+		}
+	}
+	return rest, nil
+}
+
 func run(args []string) error {
+	args, err := takeScopeFlags(args)
+	if err != nil {
+		return err
+	}
+	scoped := scopeFlag != "" || len(citeFlags) > 0 || ttlFlag != ""
 	if len(args) == 0 || args[0] == "help" || args[0] == "-h" {
 		fmt.Print(usage)
 		return nil
 	}
 	cmd, args := args[0], args[1:]
+	if scoped && (cmd == "serve" || cmd == "demo" || cmd == "agent") {
+		return fmt.Errorf("%s does not take --scope, --cite or --ttl", cmd)
+	}
+	if len(filterFlags) > 0 && cmd != "active" && cmd != "search" && cmd != "ask" {
+		return fmt.Errorf("%s does not take --since, --until, --type or --from (active, search and ask do)", cmd)
+	}
 	need := func(n int) error {
 		if len(args) < n {
 			return fmt.Errorf("%s needs %d argument(s); see: cheesedb help", cmd, n)
@@ -235,8 +371,12 @@ func run(args []string) error {
 	}
 	defer s.Close()
 	defer a.Close()
-	if rep := a.Report(); rep.DroppedBytes > 0 || rep.ResumedRollover || rep.FinishedErase > 0 || rep.UnfinishedErase > 0 {
+	if rep := a.Report(); rep.Notable() {
 		fmt.Printf("note: opening found %+v\n", rep)
+	}
+	if rep := a.Report(); rep.ClockAhead > 0 {
+		fmt.Printf("note: the newest record was written %s ahead of this computer's clock; until the clock passes it, new records carry that time and expire waits\n",
+			rep.ClockAhead.Round(time.Second))
 	}
 	name, args := args[0], args[1:]
 
@@ -271,12 +411,58 @@ func run(args []string) error {
 		if len(args) < 1 {
 			return errors.New(`find needs <agent> "<text>"`)
 		}
+		if scoped {
+			return errors.New("find reads the raw files of the whole agent; it cannot be limited to a scope")
+		}
 		return find(dataDir, name, args[0])
+	case "scope":
+		if len(args) < 2 {
+			return errors.New("scope needs <agent> <path> plain|tenant|shared")
+		}
+		kinds := map[string]cheesedb.ScopeKind{"plain": cheesedb.ScopePlain, "tenant": cheesedb.ScopeTenant, "shared": cheesedb.ScopeShared}
+		k, ok := kinds[args[1]]
+		if !ok {
+			return fmt.Errorf("scope kind %q: use plain, tenant or shared", args[1])
+		}
+		if err := a.CreateScope(args[0], k); err != nil {
+			return err
+		}
+		fmt.Printf("scope %q is %s\n", args[0], args[1])
+		return nil
+	case "scopes":
+		scopes, err := a.Scopes()
+		if err != nil {
+			return err
+		}
+		if len(scopes) == 0 {
+			fmt.Println("(no scopes)")
+		}
+		for _, sc := range scopes {
+			kind := map[cheesedb.ScopeKind]string{cheesedb.ScopePlain: "plain", cheesedb.ScopeTenant: "tenant", cheesedb.ScopeShared: "shared"}[sc.Kind]
+			fmt.Printf("%-40s %-7s %d live\n", sc.Path, kind, sc.Live)
+		}
+		return nil
+	case "erase-scope":
+		if len(args) < 1 {
+			return errors.New("erase-scope needs <agent> <path>")
+		}
+		removed, err := a.EraseScope(args[0])
+		if err != nil {
+			return err
+		}
+		fmt.Printf("erased scope %q: everything in it is dead and its text is gone; memories removed: %v\n", args[0], removed)
+		return nil
 	case "recall":
 		if len(args) < 3 {
 			return errors.New("recall needs <agent> <id> fair|strict untrusted|erase")
 		}
-		return recall(a, args[0], args[1], args[2])
+		return recall(a, name, args[0], args[1], args[2])
+	case "expire":
+		n, err := a.Expire()
+		if err == nil {
+			fmt.Println("recorded", n, "expired item(s); their text stays until `compact`")
+		}
+		return err
 	case "compact":
 		n, err := a.Compact()
 		if err == nil {
@@ -350,6 +536,34 @@ func openAgent(dir, name string) (*cheesedb.Store, *cheesedb.Agent, error) {
 		s.Close()
 		return nil, nil, err
 	}
+	// Make expiries that have passed permanent before anything else, as
+	// the server does every minute. Reads hide expired items anyway, so a
+	// failure here (a clock set back) is only a note.
+	if _, err := a.Expire(); err != nil {
+		fmt.Fprintln(os.Stderr, "note: expired items not recorded yet:", err)
+	}
+	if scopeFlag != "" || len(citeFlags) > 0 {
+		h, err := a.Scope(scopeFlag, citeFlags...)
+		a.Close()
+		if err != nil {
+			s.Close()
+			return nil, nil, err
+		}
+		a = h
+	}
+	if ttlFlag != "" {
+		d, err := cheesedb.ParseTTL(ttlFlag)
+		var h *cheesedb.Agent
+		if err == nil {
+			h, err = a.TTL(d)
+		}
+		a.Close()
+		if err != nil {
+			s.Close()
+			return nil, nil, err
+		}
+		a = h
+	}
 	return s, a, nil
 }
 
@@ -397,6 +611,9 @@ func printItem(it cheesedb.Item) {
 	kind := "lot   "
 	if it.Kind == cheesedb.KindMemory {
 		kind = "memory"
+		if it.Role == cheesedb.RoleSummary {
+			kind = "summary"
+		}
 	}
 	state := "alive"
 	if !it.Alive {
@@ -406,7 +623,31 @@ func printItem(it cheesedb.Item) {
 	if it.Redacted {
 		text = "(text erased from disk)"
 	}
-	fmt.Printf("[%d] %s %s %s\n", it.ID, kind, state, text)
+	where := ""
+	if it.Scope != "" {
+		where = " in " + it.Scope
+	}
+	from := ""
+	if it.Kind == cheesedb.KindMemory {
+		from = " from " + legsText(it.Legs)
+	} else if it.SourceType != "" {
+		from = " (" + it.SourceType + ")"
+	}
+	fmt.Printf("[%d] %s %s%s %s%s\n", it.ID, kind, state, where, text, from)
+}
+
+// legsText writes legs as the remember command takes them: "1 2,3" is
+// learned from 1, or from 2 and 3 together.
+func legsText(legs []cheesedb.Leg) string {
+	parts := make([]string, len(legs))
+	for i, leg := range legs {
+		ids := make([]string, len(leg))
+		for j, p := range leg {
+			ids[j] = strconv.FormatUint(uint64(p), 10)
+		}
+		parts[i] = strings.Join(ids, ",")
+	}
+	return strings.Join(parts, " ")
 }
 
 // show lists every lot and memory. The handle has no "count" method, but
@@ -427,7 +668,11 @@ func show(a *cheesedb.Agent) error {
 }
 
 func active(a *cheesedb.Agent) error {
-	ids, err := a.Active()
+	f, err := filter()
+	if err != nil {
+		return err
+	}
+	ids, err := a.ActiveWhere(f)
 	if err != nil {
 		return err
 	}
@@ -444,7 +689,7 @@ func active(a *cheesedb.Agent) error {
 	return nil
 }
 
-func recall(a *cheesedb.Agent, idArg, modeArg, reasonArg string) error {
+func recall(a *cheesedb.Agent, name, idArg, modeArg, reasonArg string) error {
 	id, err := strconv.ParseUint(idArg, 10, 64)
 	if err != nil {
 		return err
@@ -454,11 +699,33 @@ func recall(a *cheesedb.Agent, idArg, modeArg, reasonArg string) error {
 	if mode == 0 || reason == 0 {
 		return errors.New("recall needs fair|strict and untrusted|erase")
 	}
-	removed, err := a.Recall(cheesedb.ID(id), mode, reason)
+	res, err := a.RecallCount(cheesedb.ID(id), mode, reason)
 	if err != nil {
 		return err
 	}
+	removed := res.Removed
 	fmt.Printf("recalled %d; memories removed: %v\n", id, removed)
+	if res.Elsewhere > 0 {
+		fmt.Printf("also removed %d outside this scope\n", res.Elsewhere)
+	}
+	rw, err := a.Rewritable(cheesedb.ID(id), removed)
+	if err != nil {
+		return err
+	}
+	// cheesedb does not write the new summary (it calls no model for
+	// this); it says what is left and how to store one.
+	where := ""
+	if scopeFlag != "" {
+		where = " --scope " + scopeFlag
+	}
+	for _, r := range rw {
+		ids := make([]string, len(r.Sources))
+		for i, s := range r.Sources {
+			ids[i] = fmt.Sprint(s)
+		}
+		fmt.Printf("summary %d lost a source; %d left: %v. To replace it, write a new summary of them:\n"+
+			"  cheesedb%s remember --summary %s \"<new summary>\" %s\n", r.Summary, len(r.Sources), r.Sources, where, name, strings.Join(ids, ","))
+	}
 	if reason == cheesedb.Untrusted {
 		fmt.Println("(untrusted: their text is still on disk until `compact`; try `find`)")
 	}

@@ -225,6 +225,7 @@ func (l *Log) resume(p *Position) error {
 	}
 	var id uint64
 	var prev [32]byte
+	var lastWritten int64 // of the last record read; the newest covered one at the end
 	for n := 1; n <= k; n++ {
 		s := p.segs[n-1]
 		f := l.segs[n-1]
@@ -251,6 +252,10 @@ func (l *Log) resume(p *Position) error {
 		if r.ID != last || r.ChainHash() != s.hash || off+int64(size) != s.size {
 			return fmt.Errorf("%w: segment %d does not end with record %d as saved", ErrStale, n, last)
 		}
+		if r.Written < lastWritten {
+			return fmt.Errorf("%w: segment %d: written times go down", ErrStale, n)
+		}
+		lastWritten = r.Written
 		if n < k {
 			if err := checkSeal(l.dir, n, seal{first: first, last: last, hash: s.hash}); err != nil {
 				return fmt.Errorf("%w: %v", ErrStale, err)
@@ -260,6 +265,7 @@ func (l *Log) resume(p *Position) error {
 	}
 	l.offsets = p.offsets
 	l.lastHash = p.Hash
+	l.lastWritten = lastWritten
 	return nil
 }
 

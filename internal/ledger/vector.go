@@ -592,9 +592,33 @@ func vectorBytes(v []float32) []byte {
 // search of an index loads it, which reads its whole log. It returns fewer
 // than k only when the index holds fewer live vectors, or, rarely, when
 // recalls keep landing during the search.
-func (l *Ledger) Search(name string, query []float32, k int) ([]Hit, error) {
+//
+// With places (scope paths such as "customers/acme"), it searches only
+// lots and memories in those scopes or below them; a place that does not
+// exist matches nothing, and "" (the root) matches everything. The result
+// is still the exact top k among them.
+func (l *Ledger) Search(name string, query []float32, k int, places ...string) ([]Hit, error) {
+	return l.SearchWhere(name, query, k, Filter{}, places...)
+}
+
+// SearchWhere is Search among the lots and memories that also match f.
+// The result is still the exact top k among them.
+//
+// The filter is built once, from the state as it is now; items written
+// after that are not returned by this search. It also leaves out what has
+// expired by now, so an expired item is gone from searches and lists at
+// once, before Expire records it.
+func (l *Ledger) SearchWhere(name string, query []float32, k int, f Filter, places ...string) ([]Hit, error) {
 	if k < 1 {
 		return nil, fmt.Errorf("%w: k must be at least 1, got %d", ErrBadArgument, k)
+	}
+	in, err := l.keep(places, f)
+	if err != nil {
+		return nil, err
+	}
+	var keep func(target uint64) bool
+	if in != nil {
+		keep = func(t uint64) bool { return t < uint64(len(in)) && in[t] }
 	}
 	for try := 1; ; try++ {
 		ix, err := l.loaded(name)
@@ -611,7 +635,7 @@ func (l *Ledger) Search(name string, query []float32, k int) ([]Hit, error) {
 		if err == nil {
 			// Holding ix.mu (read) keeps every row's record unredacted:
 			// a vector leaves the index before its record is erased.
-			raw, err = ix.idx.Search(q, k, ix.readVector)
+			raw, err = ix.idx.Search(q, k, ix.readVector, keep)
 		}
 		ix.mu.RUnlock()
 		if err != nil {

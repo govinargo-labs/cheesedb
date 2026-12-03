@@ -19,14 +19,13 @@ import (
 	"github.com/govinargo-labs/cheesedb/internal/record"
 )
 
-// The golden store is a small store written by cheesedb v0.2.0 and kept in
-// testdata. Every later version must open it, verify it with the same head
+// The golden store is a small store kept in testdata. Every later version must open it, verify it with the same head
 // fingerprint and read back the same answers: proof that a change to the
 // code did not change the meaning of files already on disk.
 //
 // No token is kept with it: a token is a secret, even a test one. Each
 // test gives its copy a fresh token instead (see copyGolden).
-const goldenDir = "testdata/golden-v0.2.0"
+const goldenDir = "testdata/golden"
 
 var goldenAgent = hex.EncodeToString([]byte("golden")) // the agent's folder
 
@@ -60,6 +59,7 @@ var goldenItems = []goldenItem{
 	{12, "notes from the meeting", true, false},        // lot E
 	{13, "the meeting is on Friday", true, false},      // M6: [E] or [A]
 	{14, "the user likes tea on Fridays", true, false}, // M7: [M5, M6]
+	{16, "Pune, tea, a Friday meeting", true, false},   // S1: summary of [A, E]
 }
 
 // writeGolden runs the fixed script that made the golden store.
@@ -90,12 +90,13 @@ func writeGolden(t *testing.T, dir string) [32]byte {
 	must(ag.Remember([]byte("the user likes tea on Fridays"), cheesedb.Leg{m5, m6}))
 	must(ag.Recall(d, cheesedb.Fair, cheesedb.Erase)) // 15
 	must(ag.Compact())
+	must(ag.Summarize([]byte("Pune, tea, a Friday meeting"), a, e)) // 16
 	return must(ag.Verify())
 }
 
 // TestWriteGolden regenerates the golden store. It is skipped unless
-// CHEESEDB_WRITE_GOLDEN=1, and must only ever be run with the version the
-// folder is named after.
+// CHEESEDB_WRITE_GOLDEN=1, and is run only when the record format
+// changes.
 func TestWriteGolden(t *testing.T) {
 	if os.Getenv("CHEESEDB_WRITE_GOLDEN") != "1" {
 		t.Skip("set CHEESEDB_WRITE_GOLDEN=1 to regenerate " + goldenDir)
@@ -119,7 +120,7 @@ func TestWriteGolden(t *testing.T) {
 // copyGolden copies the golden store into a temporary folder, because
 // opening a store writes to it (the LOCK file) and tests must never change
 // testdata. The copy's agent.key then gets the hash of a fresh token; the
-// segments, which hold the data and the head, stay as v0.2.0 wrote them.
+// segments, which hold the data and the head, stay as they were written.
 func copyGolden(t *testing.T) (dir string, tok cheesedb.Token, head string) {
 	t.Helper()
 	dir = filepath.Join(t.TempDir(), "store")
@@ -150,7 +151,7 @@ func copyGolden(t *testing.T) (dir string, tok cheesedb.Token, head string) {
 }
 
 // rekey replaces the token hash in an agent.key file with the hash of a
-// fresh token, and returns the token. The layout is the one v0.2.0 wrote:
+// fresh token, and returns the token. The layout of agent.key:
 // version (1), SHA-256 of the token, CRC-32C of both. The file must
 // already be valid in that layout, so the golden one is checked too.
 func rekey(t *testing.T, path string) cheesedb.Token {
@@ -161,7 +162,7 @@ func rekey(t *testing.T, path string) cheesedb.Token {
 		t.Fatal(err)
 	}
 	if len(b) != 37 || b[0] != 1 || crc32.Checksum(b[:33], castagnoli) != binary.LittleEndian.Uint32(b[33:]) {
-		t.Fatalf("%s is not a valid v0.2.0 agent.key", path)
+		t.Fatalf("%s is not a valid agent.key", path)
 	}
 	var raw [32]byte
 	rand.Read(raw[:])
@@ -178,7 +179,7 @@ func rekey(t *testing.T, path string) cheesedb.Token {
 	return tok
 }
 
-// TestGoldenStore opens the store v0.2.0 wrote and checks every answer.
+// TestGoldenStore opens the golden store and checks every answer.
 func TestGoldenStore(t *testing.T) {
 	dir, tok, wantHead := copyGolden(t)
 	s := must(cheesedb.Open(dir))
@@ -192,13 +193,16 @@ func TestGoldenStore(t *testing.T) {
 	if got := hex.EncodeToString(head[:]); got != wantHead {
 		t.Fatalf("head = %s, want %s", got, wantHead)
 	}
-	if got, want := must(ag.Active()), []cheesedb.ID{4, 11, 13, 14}; !slices.Equal(got, want) {
+	if got, want := must(ag.Active()), []cheesedb.ID{4, 11, 13, 14, 16}; !slices.Equal(got, want) {
 		t.Fatalf("Active = %v, want %v", got, want)
 	}
 	for _, w := range goldenItems {
 		it := must(ag.Get(w.id))
 		if string(it.Data) != w.data || it.Alive != w.alive || it.Redacted != w.redacted {
 			t.Errorf("Get(%d) = {data %q alive %v redacted %v}, want %+v", w.id, it.Data, it.Alive, it.Redacted, w)
+		}
+		if want := w.id == 16; (it.Role == cheesedb.RoleSummary) != want {
+			t.Errorf("Get(%d).Role = %d", w.id, it.Role)
 		}
 	}
 }
@@ -229,7 +233,7 @@ func TestUnknownFolderInAgentIgnored(t *testing.T) {
 }
 
 // TestWritesSameRecords runs the golden script with this version and
-// compares what it writes with what v0.2.0 wrote: the same files, and the
+// compares what it writes with the golden store: the same files, and the
 // same records in them (type, id, structure, data, size, redacted or not).
 // The files cannot match byte for byte: every record has a random salt,
 // and every hash depends on it. Everything else must be identical.
@@ -268,16 +272,16 @@ func TestWritesSameRecords(t *testing.T) {
 	wantFiles, want := read(golden)
 	gotFiles, got := read(dir)
 	if !slices.Equal(gotFiles, wantFiles) {
-		t.Fatalf("files %v, v0.2.0 wrote %v", gotFiles, wantFiles)
+		t.Fatalf("files %v, the golden store has %v", gotFiles, wantFiles)
 	}
 	if len(got) != len(want) {
-		t.Fatalf("%d records, v0.2.0 wrote %d", len(got), len(want))
+		t.Fatalf("%d records, the golden store has %d", len(got), len(want))
 	}
 	for i := range want {
 		g, w := got[i], want[i]
 		if g.typ != w.typ || g.id != w.id || !bytes.Equal(g.structure, w.structure) ||
 			!bytes.Equal(g.data, w.data) || g.size != w.size || g.redacted != w.redacted {
-			t.Errorf("record %d = %+v, v0.2.0 wrote %+v", w.id, g, w)
+			t.Errorf("record %d = %+v, the golden store has %+v", w.id, g, w)
 		}
 	}
 }

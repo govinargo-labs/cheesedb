@@ -109,17 +109,30 @@ func sameLedger(t *testing.T, a, b *Ledger) {
 }
 
 // workload runs n random operations on l: lots, memories with one or two
-// legs, Fair and Strict recalls, and, if erase is set, Erase recalls and
-// Compacts. Refusals (a dead parent, ...) are fine.
+// legs, summaries, Fair and Strict recalls, and, if erase is set, Erase recalls and
+// Compacts. Writes go to random scopes (plain, tenant, shared, new or not)
+// with random expiries. Refusals (a dead parent, a forbidden link, ...)
+// are fine.
 func workload(l *Ledger, rng *rand.Rand, n int, erase bool) {
+	must(0, l.CreateScope("t1", Tenant))
+	must(0, l.CreateScope("t2", Tenant))
+	must(0, l.CreateScope("pub", Shared))
+	scopes := []string{"", "", "team/a", "team/b/c", "t1", "t1/x", "t2", "pub", "pub/y"}
+	where := func() Place {
+		return Place{Scope: scopes[rng.IntN(len(scopes))], Expires: []uint32{0, 0, 1_800_000_000, 1_900_000_000}[rng.IntN(4)]}
+	}
 	for range n {
 		count := len(l.st.nodes)
 		pick := func() ID { return ID(count - rng.IntN(min(count, 12))) }
 		switch r := rng.IntN(20); {
 		case r < 6 || count == 0:
-			must(l.AddLot("tool", []byte("lot text")))
+			must(l.AddLotIn(where(), "tool", []byte("lot text")))
+		case r < 13:
+			l.RememberIn(where(), []byte("memory text"), Leg{pick()}, Leg{pick(), pick()})
 		case r < 15:
-			l.Remember([]byte("memory text"), Leg{pick()}, Leg{pick(), pick()})
+			p := where()
+			p.Role = RoleSummary
+			l.RememberIn(p, []byte("summary text"), Leg{pick(), pick(), pick()})
 		case r < 18:
 			l.Recall(pick(), Mode(1+rng.IntN(2)), Untrusted)
 		case erase && r == 18:
@@ -184,9 +197,9 @@ func writeRaw(t *testing.T, dir string, n int) {
 	}
 	var batch []logfile.Entry
 	for _, op := range benchgen.Dataset(n) {
-		e := logfile.Entry{Type: record.TypeLot, Structure: encodeLot(benchgen.SourceType), Data: []byte("x")}
+		e := logfile.Entry{Type: record.TypeLot, Structure: encodeLot(place{}, benchgen.SourceType), Data: []byte("x")}
 		if !op.Lot {
-			e = logfile.Entry{Type: record.TypeMemory, Structure: encodeMemory(toLegs(op.Legs)), Data: []byte("y")}
+			e = logfile.Entry{Type: record.TypeMemory, Structure: encodeMemory(place{}, RoleMemory, toLegs(op.Legs)), Data: []byte("y")}
 		}
 		batch = append(batch, e)
 	}
@@ -316,7 +329,7 @@ func TestSnapshotFallsBack(t *testing.T) {
 			os.WriteFile(snapPath(dir), nil, 0o600)
 		},
 		"unknown version": func(t *testing.T, dir string) {
-			rewriteSnapshot(t, dir, func(b []byte) []byte { b[len(snapMagic)] = 2; return b })
+			rewriteSnapshot(t, dir, func(b []byte) []byte { b[len(snapMagic)] = snapVersion + 1; return b })
 		},
 		"impossible state with a good crc": func(t *testing.T, dir string) {
 			// Mark every node dead but the last memory: it then lives

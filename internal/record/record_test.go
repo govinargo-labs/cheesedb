@@ -69,14 +69,15 @@ func TestRoundTrip(t *testing.T) {
 // 5 bytes of data).
 func TestLayout(t *testing.T) {
 	r := mustNew(t, TypeLot, 1, "LEGS", "hello")
+	r.Written = 1_764_670_503_123
 	buf := mustEncode(t, r)
 	le := binary.LittleEndian
 
-	if len(buf) != 183 {
-		t.Fatalf("record is %d bytes, want 183 (8 prefix + 150 header + 4 structure + 21 content)", len(buf))
+	if len(buf) != 191 {
+		t.Fatalf("record is %d bytes, want 191 (8 prefix + 158 header + 4 structure + 21 content)", len(buf))
 	}
-	if got := le.Uint32(buf[0:4]); got != 175 {
-		t.Errorf("length = %d, want 175", got)
+	if got := le.Uint32(buf[0:4]); got != 183 {
+		t.Errorf("length = %d, want 183", got)
 	}
 	if buf[8] != Version {
 		t.Errorf("version = %d", buf[8])
@@ -91,22 +92,25 @@ func TestLayout(t *testing.T) {
 		t.Error("prevHash should be zero when none is set")
 	}
 	if !bytes.Equal(buf[50:122], make([]byte, 72)) {
-		t.Error("reserved fields (keyID, signerKeyID, signature) should be zero in v1")
+		t.Error("reserved fields (keyID, signerKeyID, signature) should be zero")
 	}
 	if !bytes.Equal(buf[122:154], r.ContentDigest[:]) {
 		t.Error("contentDigest not at offset 122")
 	}
-	if got := le.Uint32(buf[154:158]); got != 4 {
+	if got := le.Uint64(buf[154:162]); got != 1_764_670_503_123 {
+		t.Errorf("written = %d", got)
+	}
+	if got := le.Uint32(buf[162:166]); got != 4 {
 		t.Errorf("structLen = %d, want 4", got)
 	}
-	if string(buf[158:162]) != "LEGS" {
-		t.Errorf("structure = %q, want \"LEGS\"", buf[158:162])
+	if string(buf[166:170]) != "LEGS" {
+		t.Errorf("structure = %q, want \"LEGS\"", buf[166:170])
 	}
-	if !bytes.Equal(buf[162:178], r.Content[:SaltSize]) {
-		t.Error("salt not at offset 162")
+	if !bytes.Equal(buf[170:186], r.Content[:SaltSize]) {
+		t.Error("salt not at offset 170")
 	}
-	if string(buf[178:]) != "hello" {
-		t.Errorf("data = %q, want \"hello\"", buf[178:])
+	if string(buf[186:]) != "hello" {
+		t.Errorf("data = %q, want \"hello\"", buf[186:])
 	}
 }
 
@@ -190,9 +194,13 @@ func TestInvalidFields(t *testing.T) {
 	le := binary.LittleEndian
 
 	cases := map[string]func([]byte) []byte{
-		"unknown version": func(b []byte) []byte { b[offVersion] = 2; return b },
+		"unknown version": func(b []byte) []byte { b[offVersion] = 3; return b },
 		"type 0":          func(b []byte) []byte { b[offType] = 0; return b },
-		"type 5":          func(b []byte) []byte { b[offType] = 5; return b },
+		"type 6":          func(b []byte) []byte { b[offType] = 6; return b },
+		"negative written": func(b []byte) []byte {
+			le.PutUint64(b[offWritten:], 1<<63)
+			return b
+		},
 		"content shorter than salt": func(b []byte) []byte {
 			b = append(b[:offStructure], 1, 2, 3, 4, 5)
 			le.PutUint32(b[offLength:], HeaderSize+5)
@@ -259,7 +267,7 @@ func TestContentSizeBoundaries(t *testing.T) {
 		r, _, err := Decode(buf)
 		switch {
 		case k == 0 && (err != nil || !r.Redacted()):
-			t.Errorf("content of 0 bytes (structLen == length - 150): got %v, want a redacted record", err)
+			t.Errorf("content of 0 bytes (structLen == length - 158): got %v, want a redacted record", err)
 		case k > 0 && !errors.Is(err, ErrInvalid):
 			t.Errorf("content of %d bytes: got %v, want ErrInvalid", k, err)
 		}
@@ -322,6 +330,7 @@ func TestChainHashCoverage(t *testing.T) {
 		"keyID":         func(r *Record) { r.KeyID++ },
 		"signerKeyID":   func(r *Record) { r.SignerKeyID++ },
 		"contentDigest": func(r *Record) { r.ContentDigest[0] ^= 1 },
+		"written":       func(r *Record) { r.Written++ },
 		"structure":     func(r *Record) { r.Structure[len(r.Structure)-2] = '2' },
 		"structLen":     func(r *Record) { r.Structure = append(r.Structure, 0) },
 	}

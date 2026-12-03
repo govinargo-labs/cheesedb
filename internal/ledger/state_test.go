@@ -21,7 +21,7 @@ func (m *sim) next() ID { return ID(len(m.s.nodes)) + 1 }
 func (m *sim) lot() ID {
 	m.t.Helper()
 	id := m.next()
-	if err := m.s.addLot(id); err != nil {
+	if err := m.s.addLot(id, place{}); err != nil {
 		m.t.Fatal(err)
 	}
 	return id
@@ -31,13 +31,13 @@ func (m *sim) mem(legs ...Leg) ID {
 	m.t.Helper()
 	legs, err := canonicalLegs(legs)
 	if err == nil {
-		err = m.s.checkParents(legs)
+		err = m.s.checkParents(legs, 0)
 	}
 	if err != nil {
 		m.t.Fatal(err)
 	}
 	id := m.next()
-	if err := m.s.addMemory(id, legs); err != nil {
+	if err := m.s.addMemory(id, place{}, RoleMemory, legs); err != nil {
 		m.t.Fatal(err)
 	}
 	return id
@@ -145,7 +145,7 @@ func TestMatchesDefinition(t *testing.T) {
 				legs = append(legs, leg)
 			}
 			legs, err := canonicalLegs(legs)
-			if err != nil || m.s.checkParents(legs) != nil {
+			if err != nil || m.s.checkParents(legs, 0) != nil {
 				continue // a random pick may repeat ids or hit a dead or RECALL node
 			}
 			m.mem(legs...)
