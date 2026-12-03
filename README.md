@@ -425,6 +425,10 @@ The claims are checkable: `go test ./...` runs the full suite, and `bench/run-al
 
 "Lot" and "recall" are food-safety words. A cheese maker records which milk lots went into which wheels, so when one lot turns out to be contaminated, they recall exactly the cheese made from it. cheesedb does the same for what an agent remembers.
 
+## Contact
+
+Questions, ideas or using cheesedb in your project: write to [hello@cheesedb.dev](mailto:hello@cheesedb.dev). Bugs and feature requests go in [GitHub issues](https://github.com/govinargo-labs/cheesedb/issues); security problems follow [SECURITY.md](SECURITY.md).
+
 ## License
 
 Apache License 2.0. See [LICENSE](LICENSE).
