@@ -1,7 +1,7 @@
 package main
 
 // `cheesedb mcp <agent>` serves one agent's memory to an MCP app (Claude
-// Code, Cursor, ...) as the tools of internal/tools: five, and search when
+// Code, Cursor, ...) as the tools of internal/tools: six, and search when
 // an embedding model is set up (embed.go).
 //
 // The app starts this program and talks to it over stdin and stdout: one
@@ -41,8 +41,10 @@ func mcpCommand(name string) error {
 	open := func() (*cheesedb.Store, *cheesedb.Agent, error) {
 		s, a, err := openAgent(dataDir, name)
 		if err == nil {
+			// The model hears about cuts from list_memories; stderr only
+			// reaches the app's log.
 			if rep := a.Report(); rep.Notable() {
-				fmt.Fprintf(os.Stderr, "cheesedb: opening found %+v\n", rep)
+				fmt.Fprintf(os.Stderr, "cheesedb: opening found %+v\n", withoutCuts(rep))
 			}
 		}
 		return s, a, err

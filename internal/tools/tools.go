@@ -1,6 +1,6 @@
 // Package tools turns one agent's cheesedb memory into tools a model can
-// call: add_lot, remember, recall, get and list_memories, plus search when
-// the host has an embedding model.
+// call: add_lot, remember, recall, get, list_memories and trace, plus
+// search when the host has an embedding model.
 //
 // A model cannot call Go functions. It sends a tool name and its arguments
 // as JSON, and reads text back. List describes the tools; Call runs one.
@@ -69,7 +69,7 @@ type Tool struct {
 	InputSchema json.RawMessage
 }
 
-// List returns the tools: five, and search when h has an embedding model.
+// List returns the tools: six, and search when h has an embedding model.
 // The descriptions are written for the model: they are what makes it
 // record its sources, so word changes matter.
 func List(h Host) []Tool {
@@ -136,6 +136,16 @@ func List(h Host) []Tool {
 				filterSchema + `},` +
 				`"additionalProperties":false}`),
 		},
+		{
+			Name: "trace",
+			Description: "Show where a lot or memory comes from: everything it was built on, down to the sources, and which are still alive. " +
+				"Use it when asked why you believe something. Each \"leg N\" is one independent way it was learned (any one alive keeps it); " +
+				"\"needs all of\" lists the ids one leg needs together. Something listed earlier shows as (see above). " +
+				"The text of recalled items is withheld.",
+			InputSchema: json.RawMessage(`{"type":"object","properties":{` +
+				`"id":{"type":"integer","minimum":1}},` +
+				`"required":["id"],"additionalProperties":false}`),
+		},
 	}
 	if h.Embed != nil {
 		list = append(list, Tool{
@@ -194,7 +204,8 @@ func Instructions(h Host) string {
 	s := "This is your long-term memory. Before you remember anything, add each new source you read as a lot. " +
 		"Always give remember the ids it was learned from; a conclusion links to the memories it is based on, never to a new lot. " +
 		"If a source turns out to be wrong, recall it; when the user corrected it, add the correction as a lot and pass its id as because. " +
-		"When a recall says a summary lost a source, write a new summary from the sources it names and store it with remember, summary true."
+		"When a recall says a summary lost a source, write a new summary from the sources it names and store it with remember, summary true. " +
+		"To explain why you believe something, trace it."
 	if h.Embed != nil {
 		s += " To find what you already know about something, use search." +
 			" When the user asks you to forget something described in words, search for it, show the user what you found," +
@@ -218,6 +229,8 @@ func Call(h Host, name string, args []byte) (string, error) {
 		run = get
 	case "list_memories":
 		run = listMemories
+	case "trace":
+		run = trace
 	case "remember":
 		return remember(h, args) // these two call the model first
 	case "search":
@@ -365,21 +378,29 @@ func search(h Host, args []byte) (string, error) {
 	if in.Limit < 0 || in.Limit > 50 {
 		return "", errors.New("limit must be 1 to 50")
 	}
-	found, err := FindWhere(h, in.Query, in.Limit, f)
+	found, cut, err := findWhere(h, in.Query, in.Limit, f)
+	var b strings.Builder
+	if cut {
+		b.WriteString(cutWarning) // search may be the only tool the model calls
+	}
 	if errors.Is(err, cheesedb.ErrNoIndex) {
-		return NothingYet, nil
+		return b.String() + NothingYet, nil
 	} else if err != nil {
 		return "", err
 	}
 	if len(found) == 0 {
-		return "no matches", nil
+		return b.String() + "no matches", nil
 	}
-	var b strings.Builder
 	for _, f := range found {
 		fmt.Fprintf(&b, "%d: %s (match %.2f)\n", f.ID, oneLine(f.Text), f.Score)
 	}
 	return strings.TrimSuffix(b.String(), "\n"), nil
 }
+
+// cutWarning starts the answer of list_memories and search when the
+// agent's log was ever cut. Without it, a memory emptied by a cut would
+// just say "no memories", and the model would trust it.
+const cutWarning = "warning: the end of this memory's log was cut off (a crash, or an edit to its files), so memories may be missing. Tell the user.\n"
 
 // NothingYet is what search says when the agent has no index yet.
 const NothingYet = "nothing is searchable yet: new memories become searchable as they are remembered, older ones after `cheesedb embed <agent>`"
@@ -402,34 +423,42 @@ func Find(h Host, query string, limit int) ([]Found, error) {
 
 // FindWhere is Find among the memories that match f.
 func FindWhere(h Host, query string, limit int, f cheesedb.Filter) ([]Found, error) {
+	found, _, err := findWhere(h, query, limit, f)
+	return found, err
+}
+
+// findWhere is FindWhere, also saying whether the agent's log was ever
+// cut, from the same open.
+func findWhere(h Host, query string, limit int, f cheesedb.Filter) (found []Found, cut bool, err error) {
 	if h.Embed == nil {
-		return nil, errors.New("search needs an embedding model")
+		return nil, false, errors.New("search needs an embedding model")
 	}
 	vec, err := embedOne(h.Embed, query)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	a, done, err := h.Open()
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer done()
+	cut = a.Report().Cuts != ""
 	if err := useIndex(a, h.Embed.Model(), len(vec), false); err != nil {
-		return nil, err
+		return nil, cut, err
 	}
 	hits, err := a.SearchWhere(Index, vec, limit, f)
 	if err != nil {
-		return nil, err
+		return nil, cut, err
 	}
-	found := make([]Found, 0, len(hits))
+	found = make([]Found, 0, len(hits))
 	for _, hit := range hits {
 		it, err := a.Get(hit.ID)
 		if err != nil {
-			return nil, err
+			return nil, cut, err
 		}
 		found = append(found, Found{hit.ID, show(it), hit.Score})
 	}
-	return found, nil
+	return found, cut, nil
 }
 
 // useIndex checks that the search index exists and was built with model
@@ -923,6 +952,9 @@ func listMemories(a *cheesedb.Agent, args []byte) (string, error) {
 		return "", err
 	}
 	var b strings.Builder
+	if a.Report().Cuts != "" {
+		b.WriteString(cutWarning)
+	}
 	n := 0
 	for i := len(ids) - 1; i >= 0; i-- { // newest first
 		id := ids[i]
@@ -941,9 +973,111 @@ func listMemories(a *cheesedb.Agent, args []byte) (string, error) {
 		n++
 	}
 	if n == 0 {
-		return "no memories", nil
+		b.WriteString("no memories")
 	}
 	return strings.TrimSuffix(b.String(), "\n"), nil
+}
+
+func trace(a *cheesedb.Agent, args []byte) (string, error) {
+	var in struct {
+		ID cheesedb.ID `json:"id"`
+	}
+	if err := decode(args, &in); err != nil {
+		return "", err
+	}
+	t, err := a.Trace(in.ID)
+	if err != nil {
+		return "", err
+	}
+	return TraceText(t, false), nil
+}
+
+// TraceText prints a trace as an indented tree, one line per node, for the
+// trace tool and the `cheesedb trace` command, so both say the same thing:
+//
+//	[5] memory alive "Invite 160"
+//	  leg 1: needs all of:
+//	    [3] memory alive "Hall seats 180"
+//	      leg 1: [1] lot DEAD (email) (text erased from disk)
+//	      leg 2: [2] lot alive (email) "Rita: hall seats 180"
+//	    [4] lot alive (email) "Maria: invite = hall minus 20"
+//
+// A node already printed shows as "[1] (see above)", so a shared ancestor
+// is printed once. showRecalled says whether the text of a recalled item
+// that is still on disk is shown: never to a model (see show), but the
+// command shows it, as `cheesedb get` does. Erased text is never there to
+// show.
+func TraceText(t cheesedb.Trace, showRecalled bool) string {
+	// One frame is one line still to print. Frames sit on a stack instead
+	// of in recursive calls, so a chain thousands of memories deep cannot
+	// run out of stack, and popping them gives the tree top to bottom.
+	type frame struct {
+		depth int
+		label string       // "leg 2: ", or "" under a "needs all of" line
+		id    cheesedb.ID  // the node to print, or 0 for a "needs all of" line
+		all   cheesedb.Leg // with id 0: the ids that leg needs
+	}
+	var b strings.Builder
+	shown := map[cheesedb.ID]bool{}
+	stack := []frame{{id: t.Root}}
+	for len(stack) > 0 {
+		f := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		prefix := strings.Repeat("  ", f.depth) + f.label
+		if f.id == 0 {
+			fmt.Fprintf(&b, "%sneeds all of:\n", prefix)
+			for i := len(f.all) - 1; i >= 0; i-- { // pushed backwards, so they print in order
+				stack = append(stack, frame{depth: f.depth + 1, id: f.all[i]})
+			}
+			continue
+		}
+		if shown[f.id] {
+			fmt.Fprintf(&b, "%s[%d] (see above)\n", prefix, f.id)
+			continue
+		}
+		shown[f.id] = true
+		n, _ := t.Node(f.id) // every id a leg names is in the trace
+		fmt.Fprintf(&b, "%s%s\n", prefix, traceLine(n, showRecalled))
+		for i := len(n.Legs) - 1; i >= 0; i-- {
+			next := frame{depth: f.depth + 1, label: fmt.Sprintf("leg %d: ", i+1)}
+			if leg := n.Legs[i]; len(leg) == 1 {
+				next.id = leg[0]
+			} else {
+				next.all = leg
+			}
+			stack = append(stack, next)
+		}
+	}
+	return strings.TrimSuffix(b.String(), "\n")
+}
+
+// traceLine is one node: id, kind, status, the source type of a lot, and
+// the start of the text.
+func traceLine(n cheesedb.TraceNode, showRecalled bool) string {
+	kind, state := "memory", "alive"
+	if n.Kind == cheesedb.KindLot {
+		kind = "lot"
+	}
+	if !n.Alive {
+		state = "DEAD"
+	}
+	line := fmt.Sprintf("[%d] %s %s", n.ID, kind, state)
+	if n.Kind == cheesedb.KindLot {
+		// Quoted only when needed: a source type holding a newline must not
+		// be able to fake a line of the tree.
+		st := n.SourceType
+		if strings.ContainsFunc(st, func(r rune) bool { return !unicode.IsPrint(r) }) {
+			st = strconv.Quote(st)
+		}
+		line += " (" + st + ")"
+	}
+	switch {
+	case n.Redacted:
+		return line + " (text erased from disk)"
+	case !n.Alive && !showRecalled:
+		return line + " (text withheld: recalled)"
+	}
+	return line + " " + strconv.Quote(clip(string(n.Data))) // quoted, so text cannot fake a line either
 }
 
 // decode reads a tool's arguments strictly: an unknown field (say "from"

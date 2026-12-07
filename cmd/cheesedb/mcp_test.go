@@ -79,7 +79,7 @@ func callLine(id, tool, args string) string {
 
 // The start of every session: the app says hello, we agree on a version,
 // the app's "initialized" notification gets no answer, and the tool list
-// has the five tools.
+// has the six tools (no search without an embedding model).
 func TestMCPHandshake(t *testing.T) {
 	_, open := newOpener(t)
 	msgs := session(t, open,
@@ -97,8 +97,8 @@ func TestMCPHandshake(t *testing.T) {
 	if msgs[1]["id"] != "two" {
 		t.Errorf("id %v, want the string id echoed back", msgs[1]["id"])
 	}
-	if n := len(msgs[1]["result"].(map[string]any)["tools"].([]any)); n != 5 {
-		t.Errorf("%d tools, want 5", n)
+	if n := len(msgs[1]["result"].(map[string]any)["tools"].([]any)); n != 6 {
+		t.Errorf("%d tools, want 6", n)
 	}
 
 	// A version we do not speak gets our newest.

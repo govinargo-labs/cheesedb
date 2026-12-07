@@ -41,15 +41,15 @@ An MCP app (Claude Code, Cursor, ...) starts `cheesedb mcp <agent>` and sends it
 | **The MCP app** (it starts the server and relays the model's calls) | Yes, like any host program: it is configured by the user and runs as the user |
 | **The model** (everything it says and every tool call it makes) | **No.** It may be prompt-injected by any page, message or tool result it has read |
 
-What a model can do through the tools (five, and `search` when an embedding model is set up):
+What a model can do through the tools (six, and `search` when an embedding model is set up):
 - Add lots and memories, with whatever source types and legs it chooses. Legs are declared by the model, so a wrong or malicious declaration is stored as written.
 - Recall any lot or memory of its agent. Recall erases the text from disk unless the model passes `erase: false`, so an injected recall can destroy the memories built on a source, permanently. Recall takes two calls: the first only previews what would be removed and returns a confirm code (keyed to this server process and to the exact list, so it goes stale if anything changes). When the app supports MCP elicitation, the second call asks the person in a form the model cannot fill in, and nothing is removed without their yes. Without elicitation, the two calls only make the model look first: an injected model can make both. Recall itself is accepted: it is how a model removes a wrong or poisoned source, and the server cannot tell a correct recall from an injected one. In apps without elicitation, the app's own tool approval is the person's only check.
-- Read live lots and memories (`get`, `list_memories`, `search`). Search returns only memories alive at that moment.
+- Read live lots and memories (`get`, `list_memories`, `search`), and the structure of any of its own (`trace`: legs, status and source types, but no recalled text). Search returns only memories alive at that moment.
 - Send text to the embedding server, if one is set up: every `remember` sends the memory's text and every `search` its question. The server is chosen by the user and trusted like the LLM itself; a hosted one keeps copies that an `Erase` cannot reach.
 
 What it cannot do through the tools:
 - Reach another agent: no tool takes an agent name or id.
-- Read the text of a recalled item. `get` withholds it even when the text is still on disk (recalled with `erase: false`, or by a Go program with `Untrusted`), so a recalled injection is not handed back to the model.
+- Read the text of a recalled item. `get` and `trace` withhold it even when the text is still on disk (recalled with `erase: false`, or by a Go program with `Untrusted`), so a recalled injection is not handed back to the model.
 - Undo a recall, or build a memory on a recalled parent.
 - Crash the server with a malformed, unknown or oversized message: those get an error answer and the session goes on.
 

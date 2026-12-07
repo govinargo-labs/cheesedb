@@ -27,6 +27,7 @@ cheesedb.Open(dir) -> *Store             the folder holding all agents
   Recall      recall a lot or memory, Fair or Strict
   Active      the memories currently alive
   Get         one lot or memory: kind, data, alive
+  Trace       a lot or memory and everything it was built on, down to the lots
   Verify      check the log on disk; returns the head fingerprint
   Compact     erase the content of every dead record
   Close
@@ -39,6 +40,7 @@ Signatures (package `cheesedb`, wrapping `internal/ledger`):
 - `WouldRecall(id ID, mode Mode) ([]ID, error)`: what `Recall` would remove now, without writing anything (a preview, to ask a person before a permanent recall). It walks like `Recall` but keeps the deaths it imagines in maps on the side; a write in between can change the answer, so `Recall`'s own result is the one to trust.
 - `Active() ([]ID, error)`
 - `Get(id ID) (Item, error)`
+- `Trace(id ID) (Trace, error)`: read only. `Trace{Root, Nodes}` lists the root and every ancestor once, in id order (parents first, root last); a `TraceNode` is an `Item` plus `SourceType` (lots) and `Legs` (memories, as ids). The structure comes from the in-memory state, walked up the parent lists with a stack and a seen set, so a shared ancestor costs one visit; the text and source types are read from disk. Redaction keeps the structural section, so an erased record still appears with its legs and source type but no text. `internal/tools.TraceText` prints it as an indented tree for both the command and the MCP tool.
 - `Verify() ([32]byte, error)`
 
 The example in `README.md` runs as a test (`example_test.go`).
@@ -58,7 +60,8 @@ cheesedb/             module github.com/govinargo-labs/cheesedb
                       search. No files, no locks: the ledger hands it a function that
                       reads a record's exact vector.
   internal/tools/     the model-facing tools (add_lot, remember, recall, get,
-                      list_memories, and search when the host has an embedding model):
+                      list_memories, trace, and search when the host has an embedding
+                      model):
                       JSON schemas plus the code that runs one call. The host opens the
                       agent and supplies the model; the tools call the model before
                       opening the store, so a slow model never holds the lock. With a
@@ -689,7 +692,7 @@ Before an fsync completes, the disk may save a write's blocks in any order. So a
 | A read error from the OS (not damaged bytes) | the disk or OS failed | return the error; never truncate |
 | A valid record with the wrong id, including segment N+1 not starting at segment N's last id + 1 | damage or a bug | `ErrCorrupt` |
 
-Known ambiguity: real damage inside the last ~1 MiB of the active segment looks like a torn batch, so those records are dropped (and reported) instead of failing loudly. Batch commit markers could remove this later.
+Known ambiguity: real damage inside the last ~1 MiB of the active segment looks like a torn batch, so those records are dropped (and reported) instead of failing loudly. Before cutting, `Open` appends one line (segment, offset, bytes cut, cause; no time stamp, since replay never reads the clock) to the file `cuts` in the agent's folder and fsyncs it, so every later `Open` reports the cut in `Report.Cuts`, not only the one that made it. The file holds no record content, so erasure never has to reach it. Batch commit markers could remove the ambiguity itself later.
 
 **With a snapshot** (`state.snap`, section 3):
 

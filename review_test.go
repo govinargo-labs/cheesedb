@@ -166,3 +166,30 @@ func TestRecallCauseStaysInView(t *testing.T) {
 		t.Errorf("root sees cause %d, want %d", it.RecalledBecause, theirs)
 	}
 }
+
+// A scoped handle traces only what it can see: an ancestor outside its
+// view is left out of the trace and out of every node's legs, as with Get.
+func TestTraceStaysInView(t *testing.T) {
+	root := openRoot(t)
+	secret := must(root.AddLot("hr-complaint", []byte("secret")))
+	team := scoped(t, root, "team")
+	chat := must(team.AddLot("chat", []byte("team chat")))
+	m := must(scoped(t, root, "team", "").Remember([]byte("note"), cheesedb.Leg{secret, chat}))
+
+	tr := must(team.Trace(m))
+	for _, n := range tr.Nodes {
+		if n.ID == secret {
+			t.Fatal("the trace shows a lot outside the scope")
+		}
+	}
+	node, ok := tr.Node(m)
+	if !ok || len(node.Legs) != 1 || !slices.Equal(node.Legs[0], cheesedb.Leg{chat}) || node.Hidden != 1 {
+		t.Fatalf("memory in the trace: %+v, want legs [[%d]] and 1 hidden", node.Item, chat)
+	}
+	if _, err := scoped(t, root, "other").Trace(m); !errors.Is(err, cheesedb.ErrUnknownID) {
+		t.Fatalf("trace from another scope: %v, want ErrUnknownID", err)
+	}
+	if full := must(root.Trace(m)); len(full.Nodes) != 3 {
+		t.Fatalf("root trace has %d nodes, want 3", len(full.Nodes))
+	}
+}

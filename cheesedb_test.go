@@ -119,6 +119,39 @@ func TestAgentsAreIsolated(t *testing.T) {
 	}
 }
 
+// TestTraceIsAgentsOwn: Bob's handle traces Bob's ids. Alice's ids,
+// structure and text are out of its reach, even where the numbers match.
+func TestTraceIsAgentsOwn(t *testing.T) {
+	s := mustStore(t, t.TempDir())
+	alice := must(s.OpenAgent(must(s.CreateAgent("alice"))))
+	bob := must(s.OpenAgent(must(s.CreateAgent("bob"))))
+	defer alice.Close()
+	defer bob.Close()
+
+	aLot := must(alice.AddLot("user_message", []byte("alice's secret")))
+	must(alice.AddLot("web_page", []byte("alice's page")))
+	aMem := must(alice.Remember([]byte("alice's memory"), Leg{aLot}, Leg{aLot + 1}))
+	if _, err := bob.Trace(aMem); !errors.Is(err, ErrUnknownID) {
+		t.Fatalf("Bob traced Alice's id %d: %v, want ErrUnknownID", aMem, err)
+	}
+
+	bLot := must(bob.AddLot("note", []byte("bob's note")))
+	bob.AddLot("note", []byte("bob's other note"))
+	bMem := must(bob.Remember([]byte("bob's memory"), Leg{bLot}))
+	if bMem != aMem {
+		t.Fatal("test setup: ids should coincide, so that only the handle tells them apart")
+	}
+	tr := must(bob.Trace(bMem))
+	if len(tr.Nodes) != 2 {
+		t.Fatalf("Bob's trace has %d nodes, want 2 (his memory and his lot)", len(tr.Nodes))
+	}
+	for _, n := range tr.Nodes {
+		if bytes.Contains(n.Data, []byte("alice")) || n.SourceType == "user_message" || n.SourceType == "web_page" {
+			t.Fatalf("Bob's trace holds Alice's data: %+v", n)
+		}
+	}
+}
+
 // TestTrickyNames: every name becomes a folder directly inside the store,
 // distinct from every other, whatever characters it holds.
 func TestTrickyNames(t *testing.T) {

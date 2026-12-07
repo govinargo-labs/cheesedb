@@ -64,6 +64,8 @@ type (
 	Mode      = ledger.Mode
 	Reason    = ledger.Reason
 	Item      = ledger.Item
+	Trace     = ledger.Trace
+	TraceNode = ledger.TraceNode
 	Kind      = record.Type
 	Report    = logfile.Report
 	Hit       = ledger.Hit
@@ -1014,11 +1016,19 @@ func (a *Agent) Get(id ID) (Item, error) {
 		return Item{}, err
 	}
 	it, err := l.Get(id)
-	if err != nil || a.scope == "" {
+	if err != nil {
 		return it, err
 	}
-	// A scoped handle sees only the parents it could Get itself: an id
-	// outside its view would tell it something exists there.
+	return a.limit(l, it), nil
+}
+
+// limit hides from a scoped handle what lies outside its view: it sees
+// only the parents it could Get itself (an id outside its view would tell
+// it something exists there), counted in Hidden, and no cause from outside.
+func (a *Agent) limit(l *ledger.Ledger, it Item) Item {
+	if a.scope == "" {
+		return it
+	}
 	legs := it.Legs[:0:0]
 	for _, leg := range it.Legs {
 		seen := a.visible(l, leg)
@@ -1031,7 +1041,7 @@ func (a *Agent) Get(id ID) (Item, error) {
 	if it.RecalledBecause != 0 && a.check(l, it.RecalledBecause, false) != nil {
 		it.RecalledBecause = 0 // a cause outside the view stays unnamed, like a parent
 	}
-	return it, nil
+	return it
 }
 
 // Scopes lists the scopes this handle can see, in path order, with how
@@ -1053,6 +1063,35 @@ func (a *Agent) Scopes() ([]ScopeInfo, error) {
 		}
 	}
 	return out, nil
+}
+
+// Trace returns a lot or memory and every lot and memory it was built on,
+// down to the lots, with their legs, status and source types: the answer
+// to "why does the agent believe this?". It only reads. Erased records
+// appear with their structure but no text.
+//
+// A scoped handle traces only what it can see: nodes outside its view are
+// left out, and each node it keeps shows only visible parents (as Get).
+func (a *Agent) Trace(id ID) (Trace, error) {
+	l, err := a.ledger()
+	if err != nil {
+		return Trace{}, err
+	}
+	if err := a.check(l, id, false); err != nil {
+		return Trace{}, err
+	}
+	t, err := l.Trace(id)
+	if err != nil || a.scope == "" {
+		return t, err
+	}
+	nodes := t.Nodes[:0:0]
+	for _, n := range t.Nodes {
+		if a.check(l, n.ID, false) == nil {
+			nodes = append(nodes, TraceNode{Item: a.limit(l, n.Item)})
+		}
+	}
+	t.Nodes = nodes
+	return t, nil
 }
 
 // Compact erases the content of every dead lot or memory that still has it

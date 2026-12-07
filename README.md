@@ -134,6 +134,8 @@ removed, _ := alice.Recall(c, cheesedb.Fair, cheesedb.Untrusted) // the weather 
 // removed == [m2, m3]; m1 survives because it does not depend on C
 ```
 
+To answer "why does the agent believe this?", `alice.Trace(m3)` returns `m3` and every lot and memory it was built on, down to the lots, each once: its legs, whether it is alive, the source type of each lot, and the text unless it was erased.
+
 ## Ask in plain English
 
 cheesedb can find memories by meaning, so you and your AI can ask in your own words: "can the user eat the satay?" finds "the satay sauce has no peanuts". It needs an embedding model, which turns text into a list of numbers (a vector) so that texts with similar meaning get similar numbers. cheesedb stores the vectors, searches them, and removes them when their memory is recalled. The library never calls a model: the `cheesedb` command and its MCP server do, with the model you set up.
@@ -158,9 +160,9 @@ cheesedb embed alice                          # make memories saved before the m
 cheesedb index alice                          # the agent's index and its model
 ```
 
-Every memory saved with `remember` (in the command and in the MCP server) is made searchable at once, and MCP apps get a sixth tool, `search`. If the model is down, the memory is still saved and the answer says it is not searchable yet; `cheesedb embed` catches up. After changing the model, run `cheesedb embed` again: vectors of two models cannot be compared, so it rebuilds the index.
+Every memory saved with `remember` (in the command and in the MCP server) is made searchable at once, and MCP apps get a seventh tool, `search`. If the model is down, the memory is still saved and the answer says it is not searchable yet; `cheesedb embed` catches up. After changing the model, run `cheesedb embed` again: vectors of two models cannot be compared, so it rebuilds the index.
 
-**Without an embedding model**, nothing changes: sources, memories, recall, erase, verify, reading by id, listing live memories and the five other MCP tools all work, and nothing is sent anywhere. If you already have a vector store, keep it, store only memory ids there, and check each result against cheesedb.
+**Without an embedding model**, nothing changes: sources, memories, recall, erase, verify, reading by id, listing live memories and the six other MCP tools all work, and nothing is sent anywhere. If you already have a vector store, keep it, store only memory ids there, and check each result against cheesedb.
 
 **From Go**, with vectors from any model:
 
@@ -245,6 +247,21 @@ The demo tells one story three ways. An agent learns from a user message, a web 
 
 `cheesedb find` runs the same byte-by-byte search, so you can check your own data.
 
+`cheesedb trace <agent> <id>` shows where a memory comes from, one line per lot or memory, down to the sources. Each `leg` is one independent way it was learned, a leg that needs several parents lists them under `needs all of`, and something already shown appears as `(see above)`:
+
+```
+$ cheesedb trace alice 6
+[6] memory alive "Summary: hall 180, invite 160"
+  leg 1: needs all of:
+    [4] memory alive "Hall seats 180 (also confirmed by Rita)"
+      leg 1: [1] lot DEAD (email) (text erased from disk)
+      leg 2: [2] lot alive (email) "Rita: hall seats 180, confirmed by phone"
+    [5] memory alive "Invite 160, based on the confirmed hall"
+      leg 1: needs all of:
+        [3] lot alive (chat) "Maria: invite = hall minus 20"
+        [4] (see above)
+```
+
 ## Use from AI apps (MCP)
 
 `cheesedb mcp <agent>` serves one agent's memory to any app that speaks the [Model Context Protocol](https://modelcontextprotocol.io) (Claude Code, Cursor, Claude Desktop and others), with no code. The app starts it and talks to it over standard input and output; nothing listens on a network port.
@@ -260,7 +277,7 @@ For apps with a settings file (Cursor, Claude Desktop), add the same command:
 { "mcpServers": { "cheesedb": { "command": "cheesedb", "args": ["mcp", "alice"] } } }
 ```
 
-The model gets five tools, and a sixth, `search`, when an embedding model is set up ([Ask in plain English](#ask-in-plain-english)):
+The model gets six tools, and a seventh, `search`, when an embedding model is set up ([Ask in plain English](#ask-in-plain-english)):
 
 | Tool | What it does |
 |---|---|
@@ -269,6 +286,7 @@ The model gets five tools, and a sixth, `search`, when an embedding model is set
 | `recall` | Removes a lot or memory and everything that depended on it, in two calls (see below). The text is erased from disk unless the model passes `erase: false`. `because` names the lot or memory that showed it was wrong (the user's correction), kept with the recall for good. |
 | `get` | Reads one lot or memory by id, and why it was recalled when a cause was given. The text of a recalled item is never shown. |
 | `list_memories` | Lists the memories still alive, newest first, in pages; `since`, `until`, `source_type` and `from` narrow it. |
+| `trace` | Shows where a lot or memory comes from, down to the sources, so the model can answer "why do I believe this?". The text of a recalled item is never shown. |
 | `search` | Finds the memories closest in meaning to a question, best first, with the same filters. Recalled memories never appear. |
 
 A recall cannot be undone, so `recall` takes two calls. The first removes nothing: it lists what would be removed and gives a confirm code, and the model is told to show you the list and call again with the code only if you agree. The code fits only that exact list: if anything changes in between, the model gets a new preview instead. If your app supports MCP elicitation (forms a server can show you), the second call also asks you directly, in a form the model cannot fill in, and nothing is removed without your tick. In other apps the two calls are a speed bump, not a lock: a model that ignores its instructions can make both. There, set `recall` to need your approval in the app's tool permissions.
@@ -378,7 +396,7 @@ Read these before relying on cheesedb.
 - **Agent names are compared byte by byte.** Two names that look the same but are encoded differently in Unicode are two different agents.
 
 **Operations**
-- **Damage near the end of an agent's log is cut off, not refused.** A crash can leave a half-written batch (up to about 1 MiB) at the end of the active segment, so `Open` cuts any damage in that last region and reports it in `Report.DroppedBytes`. Real damage there, even one flipped byte, therefore drops every record after it. In a young agent whose log is under 1 MiB, that can be the whole log. Check `Report()` after opening. Sealed segments do not have this weakness: damage there is always `ErrCorrupt`. Batch commit markers could remove it later.
+- **Damage near the end of an agent's log is cut off, not refused.** A crash can leave a half-written batch (up to about 1 MiB) at the end of the active segment, so `Open` cuts any damage in that last region and reports it in `Report.DroppedBytes`. Real damage there, even one flipped byte, therefore drops every record after it. In a young agent whose log is under 1 MiB, that can be the whole log. Every cut is kept in a `cuts` file in the agent's folder, so it stays visible after the open that made it: `Report().Cuts` lists it, every `cheesedb` command prints a warning, `cheesedb verify` fails, and the MCP tools `list_memories` and `search` warn the model. Sealed segments do not have this weakness: damage there is always `ErrCorrupt`. Batch commit markers could remove it later.
 - **Windows does not flush directories.** Windows rejects `Sync` on a directory handle ("Access is denied"), so `syncDir` is a no-op there: a segment or agent folder created, a rename, or a seal file written just before a crash is not guaranteed on disk when the write returns. NTFS journals metadata, so the entry is usually recovered, but the guarantee is weaker than on macOS and Linux. Windows support remains on the roadmap; see issue #26.
 - **One open store per folder.** `cheesedb.Open` locks the folder; a second process gets `cheesedb.ErrLocked` until the first calls `Close`. The lock works on macOS, Linux, the BSDs and Windows, on a local disk. It may not work on network drives (NFS, SMB), and other systems (for example Solaris, AIX) get no lock.
 - **Startup still grows with history.** From a snapshot, opening an agent with 1M memories takes about 0.09 s; replaying its whole log, which happens when there is no snapshot or it does not match the log, about 0.7 s ([BENCHMARKS.md](BENCHMARKS.md)). A snapshot is written by `Close` once 1,000 records are newer than the last one, and deleted by `Erase` and `Compact`, so the next open after them replays everything once. Old segments are never deleted.
@@ -424,7 +442,7 @@ Planned work, roughly in order. Plans can change, and nothing here is a promise 
 **Under consideration** (candidates we are weighing, not commitments; each needs a design first)
 - **Lossless compaction for long conversations.** Store every message and tool result as a source, and make a conversation's summary a memory linked to them. A detail the summary dropped can then be pulled back exactly, and recalling a message also removes every summary built from it. Long agent sessions today lose earlier details when they are summarized to fit the context window.
 - **Superseding outdated facts.** "I moved to Mumbai" retires "lives in Pune" and everything built on it, with a record of why, instead of both staying and contradicting each other.
-- **Blast radius and trace.** For a source: every memory it shaped, before or after a recall. For a memory: the sources behind it. Also as MCP tools, so a model can find and recall a source it did not save in the same conversation.
+- **Blast radius.** For a source: every memory it shaped, before or after a recall (`trace` already answers the other direction: the sources behind a memory). Also as an MCP tool, so a model can find and recall a source it did not save in the same conversation.
 - **Source versions.** When a document is updated, or access to it is revoked, the answers and summaries built from it become stale or are removed, instead of lingering in caches.
 - **Timestamps and model version on records,** for traceability rules such as the EU AI Act's logging duty, while `Erase` still removes the content.
 - **A memory-mapped vector file,** so the command and the MCP server search without reloading the whole index on every call.

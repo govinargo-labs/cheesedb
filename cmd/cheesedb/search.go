@@ -42,13 +42,7 @@ func agentHost(name string) (tools.Host, error) {
 		return tools.Host{}, err
 	}
 	open := func() (*cheesedb.Store, *cheesedb.Agent, error) {
-		s, a, err := openAgent(dataDir, name)
-		if err == nil {
-			if rep := a.Report(); rep.Notable() {
-				fmt.Printf("note: opening found %+v\n", rep)
-			}
-		}
-		return s, a, err
+		return openNoted(os.Stdout, name)
 	}
 	return host(open, emb), nil
 }
@@ -204,7 +198,7 @@ func forgetCommand(args []string) error {
 // exactly *shown, checked in the same open as the recall. Otherwise it
 // erases nothing and puts the new list in *shown.
 func eraseIfUnchanged(name string, id cheesedb.ID, shown *[]string) (done bool, err error) {
-	s, a, err := openAgent(dataDir, name)
+	s, a, err := openNoted(os.Stdout, name)
 	if err != nil {
 		return false, err
 	}
@@ -225,7 +219,7 @@ func eraseIfUnchanged(name string, id cheesedb.ID, shown *[]string) (done bool, 
 // preview returns "id: text" for each memory a Fair recall of id would
 // remove, id first.
 func preview(name string, id cheesedb.ID) ([]string, error) {
-	s, a, err := openAgent(dataDir, name)
+	s, a, err := openNoted(os.Stdout, name)
 	if err != nil {
 		return nil, err
 	}
@@ -277,7 +271,7 @@ func learnCommand(args []string) error {
 	if err != nil {
 		return err
 	}
-	s, a, err := openAgent(dataDir, args[0])
+	s, a, err := openNoted(os.Stdout, args[0])
 	if err != nil {
 		return err
 	}
@@ -347,7 +341,7 @@ func indexCommand(args []string) error {
 	if len(args) != 1 && (len(args) != 3 || args[1] != "drop") {
 		return errors.New("use: cheesedb index <agent>  or  cheesedb index <agent> drop <name>")
 	}
-	s, a, err := openAgent(dataDir, args[0])
+	s, a, err := openNoted(os.Stdout, args[0])
 	if err != nil {
 		return err
 	}
