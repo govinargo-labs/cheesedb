@@ -266,12 +266,27 @@ The model gets five tools, and a sixth, `search`, when an embedding model is set
 |---|---|
 | `add_lot` | Registers a new outside source (a user message, a web page, a tool result) and returns its id. |
 | `remember` | Stores something learned, with `legs`: the ids of the lots or memories it came from. `summary: true` marks a summary; `ttl` makes it expire. |
-| `recall` | Removes a lot or memory and everything that depended on it, in two calls (see below). The text is erased from disk unless the model passes `erase: false`. |
-| `get` | Reads one lot or memory by id. The text of a recalled item is never shown. |
+| `recall` | Removes a lot or memory and everything that depended on it, in two calls (see below). The text is erased from disk unless the model passes `erase: false`. `because` names the lot or memory that showed it was wrong (the user's correction), kept with the recall for good. |
+| `get` | Reads one lot or memory by id, and why it was recalled when a cause was given. The text of a recalled item is never shown. |
 | `list_memories` | Lists the memories still alive, newest first, in pages; `since`, `until`, `source_type` and `from` narrow it. |
 | `search` | Finds the memories closest in meaning to a question, best first, with the same filters. Recalled memories never appear. |
 
 A recall cannot be undone, so `recall` takes two calls. The first removes nothing: it lists what would be removed and gives a confirm code, and the model is told to show you the list and call again with the code only if you agree. The code fits only that exact list: if anything changes in between, the model gets a new preview instead. If your app supports MCP elicitation (forms a server can show you), the second call also asks you directly, in a form the model cannot fill in, and nothing is removed without your tick. In other apps the two calls are a speed bump, not a lock: a model that ignores its instructions can make both. There, set `recall` to need your approval in the app's tool permissions.
+
+### Over HTTP: `cheesedb serve --mcp`
+
+When the store runs as a server (`cheesedb serve`, for example in Kubernetes), `--mcp` also serves the same tools at `/mcp`, for apps that connect to a URL. The agent's token goes in the `Authorization` header, exactly as for the HTTP API:
+
+```
+cheesedb serve --mcp --tls-auto /data/tls
+claude mcp add --transport http cheesedb https://your-server:7700/mcp \
+    --header "Authorization: Bearer <agent token>"
+```
+
+`/mcp` sits behind the same checks as the rest of the server (TLS for any address but this machine, the token, browser checks, request limits), so it can do nothing the same token cannot already do through `/v1`. It is off unless you pass `--mcp`. Differences from `cheesedb mcp`:
+- **No `search`.** The server never calls an embedding model, so memories written through `/mcp` get no vector until `cheesedb embed` adds one.
+- **No questions to you.** The server never asks the app for your approval (MCP elicitation); a recall relies on its preview and confirm code, so set `recall` to need your approval in the app's tool permissions.
+- **No sessions.** Every request carries the token; there is no session id to steal.
 
 With an embedding model, the server also tells the model to search before it forgets a memory you describe in words. Search finds memories, not sources: to remove a source, the model recalls the id `add_lot` gave it.
 

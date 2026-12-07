@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"hash/crc32"
 	"io/fs"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -37,7 +38,7 @@ import (
 const (
 	snapFile    = "state.snap"
 	snapMagic   = "cdbsnap\x00"
-	snapVersion = 2 // 2 added scopes and expiries
+	snapVersion = 3 // 2 added scopes and expiries, 3 recall causes
 
 	// snapshotEvery is how many new records Close waits for before it
 	// writes a new snapshot. Replaying 1,000 records takes about 1 ms,
@@ -56,7 +57,7 @@ const (
 // state.snap layout (integers are uvarints unless a size is given):
 //
 //	magic        8 bytes, "cdbsnap\0"
-//	version      1 byte, currently 2
+//	version      1 byte, currently 3
 //	position     where the log stood (logfile.Position): records covered,
 //	             their last chain hash, each segment's size, record count
 //	             and last chain hash, and the offset of every record
@@ -71,6 +72,8 @@ const (
 //	  parent     scopes only: the parent's SCOPE record id, 0 = root
 //	  kind       scopes only: 1 byte, plain, tenant or shared
 //	erase        how many erase targets follow, then each id
+//	causes       how many follow, then for each, in target order: the
+//	             recalled id, the RECALL record's id and the cause's id
 //	crc          4 bytes, CRC-32C over everything before it
 //
 // Children and counters are not stored: load rebuilds them from the legs
@@ -116,6 +119,14 @@ func encodeSnapshot(p *logfile.Position, s *state) []byte {
 	b = binary.AppendUvarint(b, uint64(len(s.eraseTargets)))
 	for _, t := range s.eraseTargets {
 		b = binary.AppendUvarint(b, uint64(t))
+	}
+	// In target order, so the same state always gives the same bytes.
+	b = binary.AppendUvarint(b, uint64(len(s.causes)))
+	for _, t := range slices.Sorted(maps.Keys(s.causes)) {
+		c := s.causes[t]
+		b = binary.AppendUvarint(b, uint64(t))
+		b = binary.AppendUvarint(b, uint64(c.recall))
+		b = binary.AppendUvarint(b, uint64(c.cause))
 	}
 	return binary.LittleEndian.AppendUint32(b, crc32.Checksum(b, castagnoli))
 }
@@ -259,12 +270,35 @@ func decodeState(b []byte) (state, error) {
 		}
 		targets = append(targets, t)
 	}
+	// Each cause must be one replay could have noted: a dead lot or memory,
+	// recalled by a RECALL record after it, because of a lot or memory
+	// before that record. Targets come in order, so none twice.
+	var causes map[ID]recallCause
+	isItem := func(id ID) bool {
+		k := record.Type(flags[id-1] & snapKindMask)
+		return k == record.TypeLot || k == record.TypeMemory
+	}
+	last := ID(0)
+	for range d.count() {
+		t, r, c := ID(d.uvarint()), ID(d.uvarint()), ID(d.uvarint())
+		if d.err != nil {
+			break
+		}
+		if t <= last || r <= t || r > ID(count) || c == 0 || c == t || c >= r ||
+			!isItem(t) || flags[t-1]&snapDead == 0 || record.Type(flags[r-1]&snapKindMask) != record.TypeRecall || !isItem(c) {
+			return state{}, fmt.Errorf("%w: cause of %d is not valid", errMalformed, t)
+		}
+		if causes == nil {
+			causes = map[ID]recallCause{}
+		}
+		causes[t], last = recallCause{recall: r, cause: c}, t
+	}
 	if err := d.finish(); err != nil {
 		return state{}, err
 	}
 
 	// Pass 2: build the nodes on shared arrays.
-	s.nodes, s.eraseTargets = make([]node, count), targets
+	s.nodes, s.eraseTargets, s.causes = make([]node, count), targets, causes
 	legArena := make([]leg, len(legEnds))
 	var total int
 	for _, n := range nChildren {

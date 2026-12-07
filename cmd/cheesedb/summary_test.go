@@ -71,3 +71,26 @@ func TestSummaryCommandLine(t *testing.T) {
 		}
 	}
 }
+
+// TestRecallBecauseCommandLine: "because <id>" keeps the reason, and get
+// prints it.
+func TestRecallBecauseCommandLine(t *testing.T) {
+	withScopeHome(t)
+	for _, line := range [][]string{
+		{"agent", "create", "bot"},
+		{"lot", "bot", "web_page", "Alice studies at Oxford"},           // 1
+		{"lot", "bot", "user_message", "the page is wrong: Birmingham"}, // 2
+		{"recall", "bot", "1", "fair", "erase", "because", "2"},
+	} {
+		if err := cli(t, line...); err != nil {
+			t.Fatalf("%v: %v", line, err)
+		}
+	}
+	out, err := cliOut(t, "get", "bot", "1")
+	if err != nil || !strings.Contains(out, "DEAD (because of 2)") {
+		t.Fatalf("get: %q, %v", out, err)
+	}
+	if err := cli(t, "recall", "bot", "2", "fair", "erase", "since", "1"); err == nil {
+		t.Fatal("a wrong fourth word was accepted")
+	}
+}

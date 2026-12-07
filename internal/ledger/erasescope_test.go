@@ -134,7 +134,7 @@ func TestEraseScopeFinishedByOpen(t *testing.T) {
 	sc := must(scopeOf(l, "customers/acme"))
 	must(0, l.saveSnapshot()) // the crash happens after a snapshot: names come from records
 	l.Close()
-	appendRaw(t, dir, logfile.Entry{Type: record.TypeRecall, Structure: encodeRecall(sc, Fair, Erase)})
+	appendRaw(t, dir, logfile.Entry{Type: record.TypeRecall, Structure: encodeRecall(sc, Fair, Erase, 0)})
 
 	l, rep, err := Open(dir, logfile.Options{})
 	if err != nil {
@@ -161,10 +161,10 @@ func TestEraseScopeForged(t *testing.T) {
 		add  func(sc ID) logfile.Entry
 	}{
 		{"strict", func(sc ID) logfile.Entry {
-			return logfile.Entry{Type: record.TypeRecall, Structure: encodeRecall(sc, Strict, Erase)}
+			return logfile.Entry{Type: record.TypeRecall, Structure: encodeRecall(sc, Strict, Erase, 0)}
 		}},
 		{"untrusted", func(sc ID) logfile.Entry {
-			return logfile.Entry{Type: record.TypeRecall, Structure: encodeRecall(sc, Fair, Untrusted)}
+			return logfile.Entry{Type: record.TypeRecall, Structure: encodeRecall(sc, Fair, Untrusted, 0)}
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -230,7 +230,7 @@ func TestEraseScopeSnapshotBeforeRedaction(t *testing.T) {
 	l := mustOpen(t, dir)
 	writeEraseStory(t, l)
 	sc := must(scopeOf(l, "customers/acme"))
-	id := must(l.log.AppendBatch([]logfile.Entry{{Type: record.TypeRecall, Structure: encodeRecall(sc, Fair, Erase)}}))
+	id := must(l.log.AppendBatch([]logfile.Entry{{Type: record.TypeRecall, Structure: encodeRecall(sc, Fair, Erase, 0)}}))
 	must(l.st.eraseScope(ID(id), sc)) // no redaction yet
 	must(0, l.saveSnapshot())
 	l.Close()

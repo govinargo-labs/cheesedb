@@ -204,3 +204,52 @@ func TestRecallPreviewCountsOtherScopes(t *testing.T) {
 		t.Errorf("recall = %q, want the count outside the scope", got)
 	}
 }
+
+// A write that lands after the last check of the code but before the
+// recall (another request to a server, in the same instant) must not be
+// removed unseen: the recall is refused and a fresh preview shows it.
+func TestRecallRefusesAWriteInTheGap(t *testing.T) {
+	a := referenceAgent(t)
+	h := hostFor(a, nil)
+	preview, _ := Call(h, "recall", []byte(`{"id":3}`))
+	afterPlan = func(a *cheesedb.Agent) {
+		afterPlan = func(*cheesedb.Agent) {}
+		if _, err := a.Remember([]byte("rain on friday"), cheesedb.Leg{3}); err != nil {
+			t.Error(err)
+		}
+	}
+	t.Cleanup(func() { afterPlan = func(*cheesedb.Agent) {} })
+	out, err := Call(h, "recall", []byte(withConfirm(`{"id":3}`, confirmCode(preview))))
+	if err != nil || !strings.HasPrefix(out, "Nothing recalled") || !strings.Contains(out, "7: \"rain on friday\"") {
+		t.Fatalf("recall with a write in the gap: %q, %v; want a refusal listing memory 7", out, err)
+	}
+	if got := call(t, a, "get", `{"id":7}`); !strings.Contains(got, "(alive)") {
+		t.Fatalf("memory 7 after the refused recall: %q", got)
+	}
+}
+
+// because: the preview names the cause, the code fits only that cause, and
+// get says why the item went.
+func TestRecallBecause(t *testing.T) {
+	a := referenceAgent(t)
+	h := hostFor(a, nil)
+	call(t, a, "add_lot", `{"source_type":"user_message","text":"no rain this week"}`) // 7
+	preview, err := Call(h, "recall", []byte(`{"id":3,"because":7}`))
+	if err != nil || !strings.Contains(preview, `Reason kept with the recall: lot 7 "no rain this week".`) {
+		t.Fatalf("preview: %q, %v", preview, err)
+	}
+	code := confirmCode(preview)
+	if out, _ := Call(h, "recall", []byte(withConfirm(`{"id":3}`, code))); !strings.HasPrefix(out, "Nothing recalled") {
+		t.Fatalf("the code of a preview with a cause worked without it: %q", out)
+	}
+	if out, _ := Call(h, "recall", []byte(withConfirm(`{"id":3,"because":7}`, code))); out != "recalled 3; memories removed: 5, 6" {
+		t.Fatalf("recall: %q", out)
+	}
+	if got := call(t, a, "get", `{"id":3}`); !strings.HasPrefix(got, "lot 3 (recalled because of 7)") {
+		t.Fatalf("get: %q", got)
+	}
+	// A cause that cannot be one fails at the preview, before anyone agrees.
+	if _, err := Call(h, "recall", []byte(`{"id":1,"because":3}`)); err == nil {
+		t.Fatal("a recalled cause was accepted")
+	}
+}

@@ -301,7 +301,7 @@ func TestCorruptHistoryRefused(t *testing.T) {
 		}
 		_, err = raw.AppendBatch([]logfile.Entry{
 			{Type: record.TypeLot, Structure: encodeLot(place{}, "web_page")},
-			{Type: record.TypeRecall, Structure: encodeRecall(1, Fair, Untrusted)},
+			{Type: record.TypeRecall, Structure: encodeRecall(1, Fair, Untrusted, 0)},
 			{Type: record.TypeMemory, Structure: memoryStructure},
 		})
 		if err != nil {

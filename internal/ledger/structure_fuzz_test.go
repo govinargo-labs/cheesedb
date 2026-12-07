@@ -13,7 +13,8 @@ func FuzzDecodeStructure(f *testing.F) {
 	f.Add(encodeLot(place{scope: 3, expires: 1_900_000_000}, "email"), uint64(9))
 	f.Add(encodeMemory(place{}, RoleSummary, []Leg{{1, 2}, {4}}), uint64(9))
 	f.Add(encodeScope(2, Tenant), uint64(9))
-	f.Add(encodeRecall(5, Fair, Erase), uint64(9))
+	f.Add(encodeRecall(5, Fair, Erase, 0), uint64(9))
+	f.Add(encodeRecall(5, Fair, Erase, 7), uint64(9))
 	f.Add([]byte{0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01}, uint64(9))
 	f.Fuzz(func(t *testing.T, b []byte, self uint64) {
 		id := ID(self%1_000_000 + 1)
@@ -26,8 +27,8 @@ func FuzzDecodeStructure(f *testing.F) {
 		if parent, k, err := decodeScope(b, id); err == nil && !bytes.Equal(encodeScope(parent, k), b) {
 			t.Errorf("scope %x decodes but encodes to %x", b, encodeScope(parent, k))
 		}
-		if target, m, r, err := decodeRecall(b, id); err == nil && !bytes.Equal(encodeRecall(target, m, r), b) {
-			t.Errorf("recall %x decodes but encodes to %x", b, encodeRecall(target, m, r))
+		if target, m, r, cause, err := decodeRecall(b, id); err == nil && !bytes.Equal(encodeRecall(target, m, r, cause), b) {
+			t.Errorf("recall %x decodes but encodes to %x", b, encodeRecall(target, m, r, cause))
 		}
 		decodeVector(b) // must not panic
 	})

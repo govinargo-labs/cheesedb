@@ -77,6 +77,7 @@ var (
 	ErrBadArgument = errors.New("ledger: invalid argument")
 	ErrScopeLink   = errors.New("ledger: a memory in this scope may not depend on that parent")
 	ErrScopeExists = errors.New("ledger: scope already exists")
+	ErrChanged     = errors.New("ledger: nothing recalled, the recall would now remove something else")
 )
 
 // Item is what Get returns.
@@ -99,6 +100,11 @@ type Item struct {
 	// Hidden counts parents left out of Legs because the handle that read
 	// it cannot see them (set by the public package for scoped handles).
 	Hidden int
+
+	// RecalledBecause is the lot or memory given as the cause when this
+	// item was recalled (see RecallWith); 0 if none was given, or if it
+	// died only because something it was built on was recalled.
+	RecalledBecause ID
 }
 
 // Place says where a new lot or memory goes and how long it lasts.
@@ -414,6 +420,24 @@ func (l *Ledger) stateBehind(err error) error {
 // The dead are removed from every loaded index at once, so no search
 // returns them.
 func (l *Ledger) Recall(target ID, m Mode, r Reason) ([]ID, error) {
+	return l.RecallWith(target, m, r, 0, nil)
+}
+
+// RecallWith is Recall with two options.
+//
+// cause, if not 0, is the lot or memory that showed target was wrong (the
+// user's correction, say). It is stored in the RECALL record's structure,
+// so "target was recalled because of cause" survives every erase. It must
+// be a live lot or memory other than target, and this recall must not
+// remove it.
+//
+// ok, if not nil, must accept what the recall would remove (in id order),
+// or nothing is written and RecallWith returns ErrChanged. ok runs while no
+// other write can happen, so what it saw is exactly what is removed: a
+// preview (WouldRecall) shown to someone, then checked here, can never
+// remove more than was shown, even with other writers on this agent. ok
+// must not write to l.
+func (l *Ledger) RecallWith(target ID, m Mode, r Reason, cause ID, ok func(removed []ID) bool) ([]ID, error) {
 	if !m.valid() || !r.valid() {
 		return nil, fmt.Errorf("%w: mode %d, reason %d", ErrBadArgument, m, r)
 	}
@@ -425,17 +449,35 @@ func (l *Ledger) Recall(target ID, m Mode, r Reason) ([]ID, error) {
 	if !l.st.isLotOrMemory(target) {
 		return nil, fmt.Errorf("%w: %d", ErrUnknownID, target)
 	}
+	if cause != 0 || ok != nil {
+		// The read lock is dropped before ok runs, so ok may read l
+		// (a scoped handle looks up scopes); the write lock, held until
+		// the end, keeps the state as it was.
+		l.mu.RLock()
+		would := l.st.wouldRemove(target, m)
+		err := l.st.checkCause(cause, target, would, nowSec())
+		l.mu.RUnlock()
+		if err != nil {
+			return nil, err
+		}
+		if ok != nil && !ok(would) {
+			return nil, ErrChanged
+		}
+	}
 	if r == Erase {
 		if err := l.loadAll(); err != nil {
 			return nil, fmt.Errorf("ledger: nothing recalled, an index cannot be erased: %w", err)
 		}
 	}
-	id, err := l.log.AppendBatch([]logfile.Entry{{Type: record.TypeRecall, Structure: encodeRecall(target, m, r)}})
+	id, err := l.log.AppendBatch([]logfile.Entry{{Type: record.TypeRecall, Structure: encodeRecall(target, m, r, cause)}})
 	if err != nil {
 		return nil, err
 	}
 	l.mu.Lock()
 	removed, err := l.st.recall(ID(id), target, m)
+	if err == nil {
+		l.st.noteCause(ID(id), target, cause)
+	}
 	var erase []ID
 	if err == nil && r == Erase {
 		l.st.eraseTargets = append(l.st.eraseTargets, target)
@@ -492,7 +534,7 @@ func (l *Ledger) EraseScope(path string) ([]ID, error) {
 	if err := l.loadAll(); err != nil {
 		return nil, fmt.Errorf("ledger: nothing erased, an index cannot be erased: %w", err)
 	}
-	id, err := l.log.AppendBatch([]logfile.Entry{{Type: record.TypeRecall, Structure: encodeRecall(sc, Fair, Erase)}})
+	id, err := l.log.AppendBatch([]logfile.Entry{{Type: record.TypeRecall, Structure: encodeRecall(sc, Fair, Erase, 0)}})
 	if err != nil {
 		return nil, err
 	}
@@ -599,7 +641,7 @@ func (l *Ledger) Expire() (int, error) {
 		todo = todo[len(chunk):]
 		entries := make([]logfile.Entry, len(chunk))
 		for i, t := range chunk {
-			entries[i] = logfile.Entry{Type: record.TypeRecall, Structure: encodeRecall(t, Fair, Expired)}
+			entries[i] = logfile.Entry{Type: record.TypeRecall, Structure: encodeRecall(t, Fair, Expired, 0)}
 		}
 		first, err := l.log.AppendBatch(entries)
 		if err != nil {
@@ -772,6 +814,7 @@ func (l *Ledger) Get(id ID) (Item, error) {
 		if !n.dead && n.expiredAt(nowSec()) {
 			it.Alive, it.Expired = false, true
 		}
+		it.RecalledBecause = l.st.causes[id].cause
 	}
 	l.mu.RUnlock()
 	if !ok {

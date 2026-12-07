@@ -108,10 +108,12 @@ func List(h Host) []Tool {
 				"The text of what is removed is also deleted from disk, unless you pass erase false. " +
 				"It takes two calls: the first removes nothing and returns what would be removed and a confirm code; " +
 				"show that to the user, and only if they agree, call again with the same arguments and the code. " +
-				"Some apps also ask the user directly.",
+				"Some apps also ask the user directly. " +
+				"If the user corrected it, add the correction as a lot first and pass its id as because.",
 			InputSchema: json.RawMessage(`{"type":"object","properties":{` +
 				`"id":{"type":"integer","minimum":1},` +
 				`"mode":{"type":"string","enum":["fair","strict"]},` +
+				`"because":{"type":"integer","minimum":1,"description":"optional: the id of the lot or memory that shows this is wrong, such as the user's correction; kept with the recall for good"},` +
 				`"erase":{"type":"boolean","description":"default true; false keeps the removed text on disk (hidden from you) until a later compaction"},` +
 				`"confirm":{"type":"string","description":"the code from the first call; leave it out the first time"}},` +
 				`"required":["id"],"additionalProperties":false}`),
@@ -191,7 +193,7 @@ func (in filterIn) filter() (cheesedb.Filter, error) {
 func Instructions(h Host) string {
 	s := "This is your long-term memory. Before you remember anything, add each new source you read as a lot. " +
 		"Always give remember the ids it was learned from; a conclusion links to the memories it is based on, never to a new lot. " +
-		"If a source turns out to be wrong, recall it. " +
+		"If a source turns out to be wrong, recall it; when the user corrected it, add the correction as a lot and pass its id as because. " +
 		"When a recall says a summary lost a source, write a new summary from the sources it names and store it with remember, summary true."
 	if h.Embed != nil {
 		s += " To find what you already know about something, use search." +
@@ -616,6 +618,7 @@ func recall(h Host, args []byte) (string, error) {
 		Mode    string      `json:"mode"`
 		Erase   *bool       `json:"erase"` // nil when absent, so we can tell "not given" from false
 		Confirm string      `json:"confirm"`
+		Because cheesedb.ID `json:"because"`
 	}
 	if err := decode(args, &in); err != nil {
 		return "", err
@@ -636,7 +639,7 @@ func recall(h Host, args []byte) (string, error) {
 	if in.Erase != nil && !*in.Erase {
 		reason = cheesedb.Untrusted
 	}
-	plan := func(a *cheesedb.Agent) (recallPlan, error) { return planRecall(a, in.ID, mode, reason) }
+	plan := func(a *cheesedb.Agent) (recallPlan, error) { return planRecall(a, in.ID, mode, reason, in.Because) }
 	const stale = "Nothing recalled: that confirm code does not fit. What the recall would remove has changed, or the code is from another preview.\n"
 	if in.Confirm == "" {
 		p, err := withAgent(h, plan)
@@ -661,8 +664,10 @@ func recall(h Host, args []byte) (string, error) {
 			return fmt.Sprintf("Nothing recalled: the user said no to recalling %d.", in.ID), nil
 		}
 	}
-	// Plan again in the same open as the recall, so nothing can change in
-	// between (the store was closed while the person decided).
+	// Plan again now (the person may have taken minutes), and recall only
+	// if the recall still removes exactly that: RecallWith checks it under
+	// the write lock, so another writer on this agent (a second app, or
+	// another request to a server) cannot slip a memory in between.
 	return withAgent(h, func(a *cheesedb.Agent) (string, error) {
 		p, err := plan(a)
 		if err != nil {
@@ -671,7 +676,17 @@ func recall(h Host, args []byte) (string, error) {
 		if p.code != in.Confirm {
 			return stale + p.forModel(), nil
 		}
-		res, err := a.RecallCount(in.ID, mode, reason)
+		afterPlan(a)
+		res, err := a.RecallWith(in.ID, mode, reason, cheesedb.RecallOptions{
+			Cause:  in.Because,
+			Expect: &cheesedb.RecallResult{Removed: p.removed, Elsewhere: p.other},
+		})
+		if errors.Is(err, cheesedb.ErrChanged) {
+			if p, err = plan(a); err != nil {
+				return "", err
+			}
+			return stale + p.forModel(), nil
+		}
 		if err != nil {
 			return "", err
 		}
@@ -719,6 +734,10 @@ func withAgent[T any](h Host, f func(*cheesedb.Agent) (T, error)) (T, error) {
 	return f(a)
 }
 
+// afterPlan runs between the last plan and the recall. A test sets it to
+// write in that gap, as another request to a server could.
+var afterPlan = func(*cheesedb.Agent) {}
+
 // confirmKey signs recall's confirm codes. It is random for each process,
 // so a code can only come from a preview this program gave; after a
 // restart the model simply gets a new preview.
@@ -739,9 +758,12 @@ type recallPlan struct {
 	other int      // how many more outside the handle's scope, unnamed
 	erase bool
 	code  string
+
+	removed []cheesedb.ID // all of them, for RecallOptions.Expect
+	because string        // the cause, as `lot 12 "she studies in Birmingham"`; "" for none
 }
 
-func planRecall(a *cheesedb.Agent, id cheesedb.ID, mode cheesedb.Mode, reason cheesedb.Reason) (recallPlan, error) {
+func planRecall(a *cheesedb.Agent, id cheesedb.ID, mode cheesedb.Mode, reason cheesedb.Reason, cause cheesedb.ID) (recallPlan, error) {
 	res, err := a.WouldRecallCount(id, mode) // also refuses an id that is not a lot or memory
 	if err != nil {
 		return recallPlan{}, err
@@ -756,7 +778,7 @@ func planRecall(a *cheesedb.Agent, id cheesedb.ID, mode cheesedb.Mode, reason ch
 		kind = "lot"
 	}
 	// Texts are quoted, so a memory cannot fake a line of the preview.
-	p := recallPlan{what: fmt.Sprintf("%s %d %q", kind, id, clip(show(it))), n: len(removed), other: res.Elsewhere, erase: reason == cheesedb.Erase}
+	p := recallPlan{what: fmt.Sprintf("%s %d %q", kind, id, clip(show(it))), n: len(removed), other: res.Elsewhere, erase: reason == cheesedb.Erase, removed: removed}
 	for _, r := range removed[:min(len(removed), previewLines)] {
 		ri, err := a.Get(r)
 		if err != nil {
@@ -764,8 +786,25 @@ func planRecall(a *cheesedb.Agent, id cheesedb.ID, mode cheesedb.Mode, reason ch
 		}
 		p.lines = append(p.lines, fmt.Sprintf("%d: %q", r, clip(show(ri))))
 	}
+	if cause != 0 {
+		// Checked here too, so a bad cause fails at the preview, not after
+		// the user agreed. The recall checks it again under the write lock.
+		ci, err := a.Get(cause)
+		if err != nil {
+			return recallPlan{}, err
+		}
+		if !ci.Alive {
+			return recallPlan{}, fmt.Errorf("because %d: it is recalled or expired", cause)
+		}
+		ckind := "memory"
+		if ci.Kind == cheesedb.KindLot {
+			ckind = "lot"
+		}
+		p.because = fmt.Sprintf("%s %d %q", ckind, cause, clip(show(ci)))
+	}
 	b := binary.LittleEndian.AppendUint64(nil, uint64(id))
 	b = append(b, byte(mode), byte(reason))
+	b = binary.LittleEndian.AppendUint64(b, uint64(cause))   // the code is for this cause only
 	b = binary.LittleEndian.AppendUint64(b, uint64(p.other)) // a code for "nothing elsewhere" must not fit "3 elsewhere"
 	for _, r := range removed {
 		b = binary.LittleEndian.AppendUint64(b, uint64(r))
@@ -804,6 +843,9 @@ func (p recallPlan) effect() string {
 		b.WriteString("\nIt would also remove 1 memory outside this scope, built on it there.")
 	default:
 		fmt.Fprintf(&b, "\nIt would also remove %d memories outside this scope, built on it there.", p.other)
+	}
+	if p.because != "" {
+		fmt.Fprintf(&b, "\nReason kept with the recall: %s.", p.because)
 	}
 	if p.erase {
 		b.WriteString("\nIts text, and the text of everything removed with it, is deleted from disk.")
@@ -850,6 +892,9 @@ func get(a *cheesedb.Agent, args []byte) (string, error) {
 	}
 	if !it.Alive {
 		state = "recalled"
+	}
+	if it.RecalledBecause != 0 {
+		state = fmt.Sprintf("recalled because of %d", it.RecalledBecause)
 	}
 	return fmt.Sprintf("%s %d (%s): %s", kind, it.ID, state, oneLine(show(it))), nil
 }

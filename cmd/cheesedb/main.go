@@ -124,7 +124,9 @@ Search by meaning (needs an embedding model in <home>/llm.conf; see embed.go)
   cheesedb index <agent> [drop <name>]        list the agent's indexes, or drop one
 
 Removing
-  cheesedb recall <agent> <id> fair|strict untrusted|erase
+  cheesedb recall <agent> <id> fair|strict untrusted|erase [because <id>]
+                                              "because 12": lot or memory 12 (a correction,
+                                              say) is why; kept with the recall for good
   cheesedb forget <agent> "<what>"            find the memory closest in meaning, show what
                                               would go with it, erase after a yes
                                               (needs the embedding model)
@@ -453,10 +455,14 @@ func run(args []string) error {
 		fmt.Printf("erased scope %q: everything in it is dead and its text is gone; memories removed: %v\n", args[0], removed)
 		return nil
 	case "recall":
-		if len(args) < 3 {
-			return errors.New("recall needs <agent> <id> fair|strict untrusted|erase")
+		var because string
+		switch {
+		case len(args) == 5 && args[3] == "because":
+			because = args[4]
+		case len(args) != 3:
+			return errors.New("recall needs <agent> <id> fair|strict untrusted|erase [because <id>]")
 		}
-		return recall(a, name, args[0], args[1], args[2])
+		return recall(a, name, args[0], args[1], args[2], because)
 	case "expire":
 		n, err := a.Expire()
 		if err == nil {
@@ -619,6 +625,9 @@ func printItem(it cheesedb.Item) {
 	if !it.Alive {
 		state = "DEAD "
 	}
+	if it.RecalledBecause != 0 {
+		state = fmt.Sprintf("DEAD (because of %d)", it.RecalledBecause)
+	}
 	text := fmt.Sprintf("%q", it.Data)
 	if it.Redacted {
 		text = "(text erased from disk)"
@@ -689,17 +698,23 @@ func active(a *cheesedb.Agent) error {
 	return nil
 }
 
-func recall(a *cheesedb.Agent, name, idArg, modeArg, reasonArg string) error {
+func recall(a *cheesedb.Agent, name, idArg, modeArg, reasonArg, becauseArg string) error {
 	id, err := strconv.ParseUint(idArg, 10, 64)
 	if err != nil {
 		return err
+	}
+	var cause uint64
+	if becauseArg != "" {
+		if cause, err = strconv.ParseUint(becauseArg, 10, 64); err != nil {
+			return fmt.Errorf("because needs an id: %w", err)
+		}
 	}
 	mode := map[string]cheesedb.Mode{"fair": cheesedb.Fair, "strict": cheesedb.Strict}[modeArg]
 	reason := map[string]cheesedb.Reason{"untrusted": cheesedb.Untrusted, "erase": cheesedb.Erase}[reasonArg]
 	if mode == 0 || reason == 0 {
 		return errors.New("recall needs fair|strict and untrusted|erase")
 	}
-	res, err := a.RecallCount(cheesedb.ID(id), mode, reason)
+	res, err := a.RecallWith(cheesedb.ID(id), mode, reason, cheesedb.RecallOptions{Cause: cheesedb.ID(cause)})
 	if err != nil {
 		return err
 	}

@@ -107,7 +107,7 @@ func TestExpire(t *testing.T) {
 		}
 	}
 	last := must(l.log.Read(uint64(len(l.st.nodes))))
-	if r, _, reason, err := decodeRecall(last.Structure, ID(last.ID)); err != nil || reason != Expired || r != own {
+	if r, _, reason, _, err := decodeRecall(last.Structure, ID(last.ID)); err != nil || reason != Expired || r != own {
 		t.Fatalf("the last record recalls %d with reason %d (%v), want %d Expired", r, reason, err, own)
 	}
 	if it := must(l.Get(a)); it.Redacted {

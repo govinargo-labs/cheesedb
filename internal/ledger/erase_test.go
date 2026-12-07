@@ -186,7 +186,7 @@ func TestInterruptedEraseFinishedOnOpen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := raw.AppendBatch([]logfile.Entry{{Type: record.TypeRecall, Structure: encodeRecall(r.c, Fair, Erase)}}); err != nil {
+	if _, err := raw.AppendBatch([]logfile.Entry{{Type: record.TypeRecall, Structure: encodeRecall(r.c, Fair, Erase, 0)}}); err != nil {
 		t.Fatal(err)
 	}
 	raw.Close()

@@ -43,6 +43,10 @@ the same store wait for it to stop.
   --tls-host <names>    with --tls-auto: extra names and addresses the new
                         certificate is for, comma-separated (it always
                         covers localhost, 127.0.0.1 and ::1)
+  --mcp                 also serve the MCP tools at /mcp (Streamable HTTP),
+                        for apps that connect to a URL; the agent token goes
+                        in the Authorization header, as for /v1. No search:
+                        the server never calls an embedding model
   --admin-key <file>    file holding the admin token's hash; turns on the
                         routes that create and delete agents
   --init                with --admin-key: create that file, print the admin
@@ -54,7 +58,7 @@ type serveConfig struct {
 	tlsCert, tlsKey   string
 	tlsAuto, tlsHosts string
 	adminKey          string
-	init, quiet       bool
+	init, quiet, mcp  bool
 }
 
 func serveCommand(args []string) error {
@@ -71,6 +75,7 @@ func serveCommand(args []string) error {
 	fl.StringVar(&c.adminKey, "admin-key", "", "")
 	fl.BoolVar(&c.init, "init", false, "")
 	fl.BoolVar(&c.quiet, "quiet", false, "")
+	fl.BoolVar(&c.mcp, "mcp", false, "")
 	err := fl.Parse(args)
 	if errors.Is(err, flag.ErrHelp) {
 		fmt.Println(serveUsage)
@@ -223,6 +228,9 @@ func runServer(ctx context.Context, c serveConfig, logw io.Writer, ready func([]
 	}
 	if !c.quiet {
 		opts.Log = logw
+	}
+	if c.mcp {
+		opts.AgentRoutes = mcpRoutes(opts.Log)
 	}
 
 	if c.dir == dataDir {

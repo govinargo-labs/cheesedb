@@ -32,6 +32,33 @@ type state struct {
 	// expiring is set once any lot or memory has an expiry, so reads of an
 	// agent without any skip the expiry check altogether.
 	expiring bool
+
+	// causes maps a recalled lot or memory to the first recall of it that
+	// gave a cause. Only recalls with a cause are in it, so it stays small
+	// (corrections are rare); nil until the first.
+	causes map[ID]recallCause
+}
+
+// recallCause says which RECALL record removed a target, and because of
+// which lot or memory.
+type recallCause struct {
+	recall, cause ID
+}
+
+// noteCause remembers why target was recalled by RECALL id. The first
+// recall with a cause wins: it is the one that removed the target, and a
+// later one (a Strict after a Fair) does not change why.
+func (s *state) noteCause(id, target, cause ID) {
+	if cause == 0 {
+		return
+	}
+	if _, ok := s.causes[target]; ok {
+		return
+	}
+	if s.causes == nil {
+		s.causes = map[ID]recallCause{}
+	}
+	s.causes[target] = recallCause{recall: id, cause: cause}
 }
 
 type node struct {
@@ -370,6 +397,26 @@ func (s *state) isLotOrMemory(id ID) bool {
 	}
 	k := s.node(id).kind
 	return k == record.TypeLot || k == record.TypeMemory
+}
+
+// checkCause checks the cause of a recall of target that would remove
+// would: a lot or memory other than target, alive (and not expired at now)
+// and not removed by the recall itself, since a cause that dies with what it
+// explains would explain nothing. 0 means no cause.
+func (s *state) checkCause(cause, target ID, would []ID, now uint32) error {
+	switch {
+	case cause == 0:
+		return nil
+	case cause == target:
+		return fmt.Errorf("%w: %d cannot be the cause of its own recall", ErrBadArgument, cause)
+	case !s.isLotOrMemory(cause):
+		return fmt.Errorf("%w: cause %d is not a lot or memory", ErrUnknownID, cause)
+	case s.node(cause).dead || s.node(cause).expiredAt(now):
+		return fmt.Errorf("%w: cause %d", ErrDeadParent, cause)
+	case slices.Contains(would, cause):
+		return fmt.Errorf("%w: cause %d would be removed by this recall", ErrBadArgument, cause)
+	}
+	return nil
 }
 
 // checkParents enforces Remember's rules on legs canonicalLegs has already
@@ -771,12 +818,15 @@ func (s *state) apply(r *record.Record) error {
 		return nil
 
 	case record.TypeRecall:
-		target, m, reason, err := decodeRecall(r.Structure, id)
+		target, m, reason, cause, err := decodeRecall(r.Structure, id)
 		if err != nil {
 			return err
 		}
+		if cause != 0 && !s.isLotOrMemory(cause) {
+			return fmt.Errorf("%w: recall %d gives cause %d, not a lot or memory", errMalformed, id, cause)
+		}
 		if s.isLiveScope(target) {
-			if m != Fair || reason != Erase {
+			if m != Fair || reason != Erase || cause != 0 {
 				return fmt.Errorf("%w: recall %d of scope %d is not a Fair erase", errMalformed, id, target)
 			}
 			_, err := s.eraseScope(id, target)
@@ -788,6 +838,7 @@ func (s *state) apply(r *record.Record) error {
 		if _, err = s.recall(id, target, m); err != nil {
 			return err
 		}
+		s.noteCause(id, target, cause)
 		if reason == Erase {
 			s.eraseTargets = append(s.eraseTargets, target)
 		}

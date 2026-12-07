@@ -55,6 +55,19 @@ What it cannot do through the tools:
 
 **What it cannot stop: a model that can also run shell commands.** Claude Code and Cursor can run commands as the user. Such a model can skip the tools and run `cheesedb show bob`, read the tokens in the token folder, or read the segment files directly. The agent name on the command line does not prevent this, and putting the token in an environment variable would only move it into the app's settings file, which the same model can read. Isolation over MCP therefore holds only when the tools are the model's only way to the data. Partial mitigations are the app's permission deny rules and its sandbox (neither is a hard boundary). Real separation needs the data owned by another OS user, which is the planned v2 memory server.
 
+## MCP over HTTP (`cheesedb serve --mcp`)
+
+The same tools, served by the memory server at `/mcp` to apps that connect to a URL. It is off unless the operator passes `--mcp`. Everything said above about the model holds, with these differences:
+
+- **The agent is chosen by the token** in the `Authorization` header, as for `/v1`. `/mcp` runs behind the same checks as every `/v1` route (TLS for any address but this machine, the token, refusing requests from web pages by `Origin` and `Host`, the request and per-agent limits, a 2 MiB body cap), so it can do nothing the same token cannot already do through `/v1`.
+- **No elicitation.** One request gets one answer, so the server cannot ask the person. A recall relies on its preview, its confirm code and the app's own tool approval. The confirm code's key is random per server process.
+- **A recall never removes more than its preview showed.** Other requests on the same agent can write between a preview and the confirmed recall. The recall is checked and done under the agent's write lock (`Agent.RecallWith` with `RecallOptions.Expect`); if it would now remove anything else, it removes nothing and the model gets a fresh preview.
+- **No sessions.** No session id is issued or accepted, so there is none to steal or guess.
+- **No model on the server.** There is no `search` tool and no vectors are made: the server never calls an embedding model, holds no model key and makes no outbound calls.
+- **Server failures are not shown to the model.** A tool that fails because of a file or a damaged log answers "internal error"; the details go to the server's log with file paths removed, since paths name the store folder and, in hex, the agent.
+- **The token sits in the app's settings**, readable by anyone, or any model with a shell, who can read that file. This is the same as for any `/v1` client.
+- **Recalled text stays withheld over HTTP too.** `GET /v1/items/{id}` does not return the text of a recalled item, even while it is still on disk (recalled as untrusted and not yet compacted); it answers `withheld: true`. The text is still in the files until `Compact`, so anyone with file access can read it, as before.
+
 ## Explicitly not protected (v1)
 
 - **Confidentiality at rest.** Content is stored unencrypted. A `keyID` field is reserved for per-agent encryption.
