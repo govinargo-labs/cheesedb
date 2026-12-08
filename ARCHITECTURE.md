@@ -25,8 +25,10 @@ cheesedb.Open(dir) -> *Store             the folder holding all agents
   AddLot      register a source
   Remember    store a memory with its legs
   Recall      recall a lot or memory, Fair or Strict
+  RecallWith  Recall with options: the cause to keep, the removal a preview showed
   Active      the memories currently alive
   Get         one lot or memory: kind, data, alive
+  Trace       a lot or memory and everything it was built on, down to the lots
   Verify      check the log on disk; returns the head fingerprint
   Compact     erase the content of every dead record
   Close
@@ -36,9 +38,11 @@ Signatures (package `cheesedb`, wrapping `internal/ledger`):
 - `AddLot(sourceType string, data []byte) (ID, error)`
 - `Remember(data []byte, legs ...Leg) (ID, error)`
 - `Recall(id ID, mode Mode, reason Reason) ([]ID, error)`: returns the memories it newly removed, in id order.
+- `RecallWith(id ID, mode Mode, reason Reason, o RecallOptions) (RecallResult, error)`: `o.Cause` is the lot or memory that showed the item was wrong, kept in the RECALL record for good (section 10, "Recall cause"); `o.Expect` makes the recall happen only if it would remove exactly what a preview (`WouldRecallCount`) said, checked under the write lock, else `ErrChanged` and nothing written. A person or model who approved a preview therefore never loses more than they saw, even with other writers on the agent.
 - `WouldRecall(id ID, mode Mode) ([]ID, error)`: what `Recall` would remove now, without writing anything (a preview, to ask a person before a permanent recall). It walks like `Recall` but keeps the deaths it imagines in maps on the side; a write in between can change the answer, so `Recall`'s own result is the one to trust.
 - `Active() ([]ID, error)`
 - `Get(id ID) (Item, error)`
+- `Trace(id ID) (Trace, error)`: read only. `Trace{Root, Nodes}` lists the root and every ancestor once, in id order (parents first, root last); a `TraceNode` is the `Item` that `Get` returns for it (legs, source type, state, scope, recall cause). The ancestor ids come from the in-memory state, walked up the parent lists with a stack and a seen set, so a shared ancestor costs one visit; each node is then read like `Get`. A scoped handle's trace leaves out every node outside its view, and each node shows only visible parents, as `Get` does. Redaction keeps the structural section, so an erased record still appears with its legs and source type but no text. `internal/tools.TraceText` prints it as an indented tree for both the command and the MCP tool.
 - `Verify() ([32]byte, error)`
 
 The example in `README.md` runs as a test (`example_test.go`).
@@ -58,7 +62,8 @@ cheesedb/             module github.com/govinargo-labs/cheesedb
                       search. No files, no locks: the ledger hands it a function that
                       reads a record's exact vector.
   internal/tools/     the model-facing tools (add_lot, remember, recall, get,
-                      list_memories, and search when the host has an embedding model):
+                      list_memories, trace, and search when the host has an embedding
+                      model):
                       JSON schemas plus the code that runs one call. The host opens the
                       agent and supplies the model; the tools call the model before
                       opening the store, so a slow model never holds the lock. With a
@@ -70,6 +75,12 @@ cheesedb/             module github.com/govinargo-labs/cheesedb
                       browser checks (Origin, Host). warm.go keeps recently used agents
                       open between requests (in RAM; idle and least-recently-used ones
                       close). Never calls a model: vectors arrive in the request.
+                      GET /v1/items/{id} withholds a recalled item's text (withheld:
+                      true); POST /v1/recall takes "because" (the cause) and "expect"
+                      (refused with 409 changed if the removal is no longer that).
+                      Options.AgentRoutes lets the command add routes behind the same
+                      checks (token, scope headers, limits, body size); that is how
+                      /mcp is served, so this package knows nothing about MCP.
   internal/benchgen/  the shared benchmark workload
   bench/              separate module: SQLite, PostgreSQL and Neo4j comparison
   examples/vector-search/  a runnable demo of vector search and recall
@@ -87,7 +98,11 @@ cheesedb/             module github.com/govinargo-labs/cheesedb
                       `cheesedb serve` (serve.go) runs internal/server on 127.0.0.1
                       (another address only with TLS) and/or a Unix socket, holds the
                       store's LOCK while it runs, and on Ctrl-C lets running requests
-                      finish before closing the store. tlsauto.go makes the self-signed
+                      finish before closing the store. With --mcp it also serves the
+                      tools at /mcp (mcphttp.go, MCP "Streamable HTTP"): one JSON-RPC
+                      message per POST and one JSON answer, no event stream, no
+                      sessions, no question to the app, no search (no model on the
+                      server); the token picks the agent as for /v1. tlsauto.go makes the self-signed
                       certificate of `serve --tls-auto` (for containers).
   Dockerfile          the server image: a static build on distroless, non-root, TLS
                       only, everything in /data. The Kubernetes chart lives in its
@@ -209,7 +224,7 @@ Ledger
    1. check mode and reason                       bad value → error
    2. take the write lock
    3. state: is id a lot or memory?               no → ErrUnknownID
-   4. encodeRecall: target, mode, reason → structure bytes
+   4. encodeRecall: target, mode, reason, cause → structure bytes
   │  AppendBatch(entry)
   ▼
 Log + committer: steps 5-11 of Remember. The RECALL record is on disk;
@@ -521,7 +536,7 @@ Replaying 1M records took 0.76 s, paid on every `cheesedb` command and MCP tool 
 
 ```
 magic        8 bytes, "cdbsnap\0"
-version      1 byte, currently 2
+version      1 byte, currently 3
 position     records covered; chain hash of the last one; per covered segment:
              its size, its record count, the chain hash of its last record,
              and the gaps between its record offsets (the offset table)
@@ -530,6 +545,8 @@ nodes        per node: kind and flags (dead, content erased) in one byte;
              expiry; for a memory, then its role (1 byte) and its legs encoded as in a MEMORY
              record; for a scope, its parent and kind
 erase        the erase targets (ids recalled with Erase)
+causes       per recalled item that has one, in id order: the item, the RECALL
+             record that removed it, and the cause (see section 4)
 crc          CRC-32C over everything before it
 ```
 
@@ -563,7 +580,7 @@ A record is an 8-byte prefix (`length`, `crc`) followed by a body. The body has 
 | Structural section | what replay needs to rebuild state: a MEMORY's legs, a RECALL's target, mode and reason, a LOT's source type, the scope and expiry of a LOT or MEMORY, a SCOPE's parent and kind | kept |
 | Content section | 16-byte random salt, then the data (what the lot or memory says) | removed |
 
-Splitting structure from content means erasing what a memory *says* never erases *where it came from*. After redaction, replay can still rebuild the family tree, and Strict recall can still walk ancestry through a redacted memory.
+Splitting structure from content means erasing what a memory *says* never erases *where it came from*, nor *why it was removed*: a RECALL's cause is structure. After redaction, replay can still rebuild the family tree, and Strict recall can still walk ancestry through a redacted memory.
 
 All integers little-endian (least significant byte first).
 
@@ -598,7 +615,8 @@ offset  size  field
 ```
 LOT     scope, expires, then the source type text (1-255 bytes, UTF-8)
 MEMORY  scope, expires, role (1 byte: 0 memory, 1 summary), then legCount, then per leg: parentCount, parent ids (sorted ascending)
-RECALL  target id, mode (1 = Fair, 2 = Strict), reason (1 = untrusted, 2 = erase, 3 = expired)
+RECALL  target id, mode (1 = Fair, 2 = Strict), reason (1 = untrusted, 2 = erase, 3 = expired),
+        cause (id of the lot or memory that showed the target was wrong, 0 = none)
 SCOPE   parent (id of a SCOPE record, 0 = root), kind (1 byte: 1 plain, 2 tenant, 3 shared)
         content: the scope's name, e.g. "acme" (so an erase can remove it)
 
@@ -679,7 +697,7 @@ Before an fsync completes, the disk may save a write's blocks in any order. So a
 | A read error from the OS (not damaged bytes) | the disk or OS failed | return the error; never truncate |
 | A valid record with the wrong id, including segment N+1 not starting at segment N's last id + 1 | damage or a bug | `ErrCorrupt` |
 
-Known ambiguity: real damage inside the last ~1 MiB of the active segment looks like a torn batch, so those records are dropped (and reported) instead of failing loudly. Batch commit markers could remove this later.
+Known ambiguity: real damage inside the last ~1 MiB of the active segment looks like a torn batch, so those records are dropped (and reported) instead of failing loudly. Before cutting, `Open` appends one line (segment, offset, bytes cut, cause; no time stamp, since replay never reads the clock) to the file `cuts` in the agent's folder and fsyncs it, so every later `Open` reports the cut in `Report.Cuts`, not only the one that made it. The file holds no record content, so erasure never has to reach it. Batch commit markers could remove the ambiguity itself later.
 
 **With a snapshot** (`state.snap`, section 3):
 
@@ -893,6 +911,7 @@ What a scoped handle can and cannot learn:
 - **Cite needs a scope.** `Scope("", cite...)` is refused: the root handle sees everything already, so a cite there would look like a limit that does not exist. The HTTP headers `Cheesedb-Scope` and `Cheesedb-Cite` may each appear once (Cite comma-separated), so a proxy that appends a header instead of replacing it cannot let a client pick its own view.
 - **Source-type filters count only visible lots**, so filtering by a type cannot reveal the type of a source the handle cannot see.
 - **Index vector counts** (`Indexes`) are zero for a scoped handle: they count every scope.
+- **Trace and recall causes stay in view.** `Trace` leaves out ancestors outside the view and hides their ids from the legs it shows (counted in `Hidden`), as `Get` does. A cause given with `RecallWith` must be visible to the handle, and `Item.RecalledBecause` is 0 when the cause lies outside the view.
 - **What is shared:** ids are numbered across the whole agent, so the ids a handle is given, and `Report().Records`, show how much was written in total, but not where or what. `Item.Hidden` counts parents outside the view. The server's access log records request paths, so `DELETE /v1/scopes/<path>` leaves the erased scope's name in that log.
 
 A scope is a filter the caller chooses, not a permission: whoever holds the agent's token can open the whole agent. Tokens bound to a scope are planned.
@@ -932,6 +951,7 @@ A scope is a filter the caller chooses, not a permission: whoever holds the agen
 
 A summary is a memory with role 1 (`RoleSummary`), written by `Agent.Summarize(text, sources...)`: one leg holding every source, so recalling any one source removes it. That is on purpose: the summary holds text from that source.
 
+- **Recall cause.** A RECALL record may name a cause: the lot or memory that showed its target was wrong, such as the user's correction (`RecallOptions.Cause`, the MCP `recall` argument `because`, `"because"` on `POST /v1/recall`, `cheesedb recall ... because <id>`). It is a uvarint in the RECALL structure, so it survives every erase and is covered by the chain hash. Live, the cause must be a lot or memory the handle can see, alive and not expired, not the target, and not removed by the recall itself; replay refuses a cause that is not a lot or memory, is the target, is not older than the RECALL, or sits on the erase of a scope. In memory, `state.causes` maps each recalled item to the first RECALL of it that gave a cause (later recalls of a dead item change nothing), only for recalls with a cause, so it stays small; the snapshot stores it. `Get` reports it as `Item.RecalledBecause` (HTTP `recalled_because`), and a scoped handle is not told a cause outside its view. A memory that died only through the cascade has no cause of its own.
 - **Role byte.** One byte in the MEMORY structure, kept forever and covered by the chain hash: 0 = memory, 1 = summary. Other values are free for later roles without a layout change; a value this version does not know is refused as malformed. It says what a memory *is*; whether it is alive comes from recalls and the clock, as before. In memory it is `node.role`, in padding the node already had (still 64 bytes); the snapshot stores it per memory.
 - **Rewriting.** After a recall, `Agent.Rewritable(recalled, removed)` lists the summaries among the removed that still have live sources the handle can see (the recalled id itself is left out). The old summary stays dead; recall is permanent. **cheesedb never writes the new summary and never calls a model for it.** It only reports: the MCP `recall` reply tells the model which sources are left and to store a new summary with `remember`, `summary: true`; `POST /v1/recall` answers a `rewrite` list (`{"summary", "sources"}`); `cheesedb recall` prints the `cheesedb remember --summary` line to run.
 - **No link from new to old.** The new summary is an ordinary write with its own legs; nothing records that it replaces the old one. So the list is only known at recall time: a later call cannot tell which summaries were already rewritten.

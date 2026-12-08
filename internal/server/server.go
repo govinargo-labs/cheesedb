@@ -45,7 +45,18 @@ type Options struct {
 
 	Log     io.Writer // one line per request (never a token or memory text); nil: none
 	Version string    // reported by /v1/health
+
+	// AgentRoutes adds routes that work on the caller's own agent, behind
+	// every check the /v1 routes have: the token, the scope and TTL
+	// headers, Origin and Host, the request limits and the body size.
+	// Keys are ServeMux patterns such as "POST /mcp". The cheesedb command
+	// serves MCP this way, so this package knows nothing about MCP.
+	AgentRoutes map[string]AgentHandler
 }
+
+// AgentHandler is a route that works on the caller's own agent, opened
+// from the request's token. The handle is closed when it returns.
+type AgentHandler func(w http.ResponseWriter, r *http.Request, a *cheesedb.Agent)
 
 // Server answers HTTP requests for one open store. It does not own the
 // store: the caller opens it before New and closes it after Close.
@@ -216,7 +227,7 @@ func bearer(r *http.Request) (string, bool) {
 var errUnauthorized = errors.New("missing or wrong token")
 
 // agentFunc is a route that works on the caller's own agent.
-type agentFunc func(w http.ResponseWriter, r *http.Request, a *cheesedb.Agent)
+type agentFunc = AgentHandler
 
 // withAgent opens the agent named by the request's token for the length of
 // the request. Each request takes its own handle (cheap: an open agent
@@ -395,6 +406,8 @@ func errStatus(err error) (int, string) {
 		return http.StatusForbidden, "need_root"
 	case errors.Is(err, cheesedb.ErrClock):
 		return http.StatusConflict, "clock"
+	case errors.Is(err, cheesedb.ErrChanged):
+		return http.StatusConflict, "changed"
 	case errors.Is(err, cheesedb.ErrAgentExists):
 		return http.StatusConflict, "agent_exists"
 	case errors.Is(err, cheesedb.ErrAgentInUse):
@@ -437,6 +450,13 @@ var pathRE = regexp.MustCompile(`(?:[A-Za-z]:)?[/\\][^\s:"]*`)
 // withoutPaths replaces file paths in an error message with <path>, so the
 // log keeps what went wrong but not which agent's folder it was.
 func withoutPaths(msg string) string { return pathRE.ReplaceAllString(msg, "<path>") }
+
+// WithoutPaths is withoutPaths for AgentRoutes, which log their own errors.
+func WithoutPaths(msg string) string { return withoutPaths(msg) }
+
+// WriteJSON answers with v as JSON, with the same headers and write
+// deadline as every /v1 answer.
+func WriteJSON(w http.ResponseWriter, status int, v any) { writeJSON(w, status, v) }
 
 func fail(w http.ResponseWriter, status int, code, msg string) {
 	writeJSON(w, status, map[string]string{"error": code, "message": msg})

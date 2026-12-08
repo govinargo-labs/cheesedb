@@ -1,7 +1,7 @@
 package main
 
 // `cheesedb mcp <agent>` serves one agent's memory to an MCP app (Claude
-// Code, Cursor, ...) as the tools of internal/tools: five, and search when
+// Code, Cursor, ...) as the tools of internal/tools: six, and search when
 // an embedding model is set up (embed.go).
 //
 // The app starts this program and talks to it over stdin and stdout: one
@@ -41,8 +41,10 @@ func mcpCommand(name string) error {
 	open := func() (*cheesedb.Store, *cheesedb.Agent, error) {
 		s, a, err := openAgent(dataDir, name)
 		if err == nil {
+			// The model hears about cuts from list_memories; stderr only
+			// reaches the app's log.
 			if rep := a.Report(); rep.Notable() {
-				fmt.Fprintf(os.Stderr, "cheesedb: opening found %+v\n", rep)
+				fmt.Fprintf(os.Stderr, "cheesedb: opening found %+v\n", withoutCuts(rep))
 			}
 		}
 		return s, a, err
@@ -119,6 +121,12 @@ type mcpSession struct {
 	// cancelled is set when the app cancels the running tools/call: it
 	// then gets no answer.
 	cancelled bool
+	// noAsk is set over HTTP (mcphttp.go), where one request gets one
+	// answer and the server cannot put a question to the app.
+	noAsk bool
+	// errText turns a failed tool's error into the text the model reads;
+	// nil means err.Error(). Over HTTP it hides the server's own failures.
+	errText func(error) string
 }
 
 // serveMCP answers one message per line from in, until in is closed (the
@@ -309,7 +317,7 @@ func (s *mcpSession) handle(line []byte) *rpcResponse {
 		resp.Result = listTools(s.h)
 	case "tools/call":
 		s.callID = req.ID
-		result, err := callTool(req.Params, s.h)
+		result, err := callTool(req.Params, s.h, s.errText)
 		s.callID = nil
 		if s.cancelled {
 			s.cancelled = false
@@ -350,7 +358,7 @@ func (s *mcpSession) initialize(params json.RawMessage) any {
 	// An empty elicitation object means forms; an app that offers only
 	// URLs (a web page of its own) cannot show our yes or no question.
 	s.h.Confirm = nil
-	if e := p.Capabilities.Elicitation; e != nil && v != "2025-03-26" && (e.Form != nil || e.URL == nil) {
+	if e := p.Capabilities.Elicitation; e != nil && !s.noAsk && v != "2025-03-26" && (e.Form != nil || e.URL == nil) {
 		s.h.Confirm = s.ask
 	}
 	return map[string]any{
@@ -377,7 +385,7 @@ func listTools(h tools.Host) any {
 // callTool runs one tool. A tool that fails (a dead parent, a bad
 // argument) is still a result, marked isError, so the model reads why and
 // can correct its next call; only an unreadable request is a protocol error.
-func callTool(params json.RawMessage, h tools.Host) (any, error) {
+func callTool(params json.RawMessage, h tools.Host, errText func(error) string) (any, error) {
 	var p struct {
 		Name      string          `json:"name"`
 		Arguments json.RawMessage `json:"arguments"`
@@ -386,7 +394,9 @@ func callTool(params json.RawMessage, h tools.Host) (any, error) {
 		return nil, errors.New("tools/call needs a tool name")
 	}
 	text, err := tools.Call(h, p.Name, p.Arguments)
-	if err != nil {
+	if err != nil && errText != nil {
+		text = errText(err)
+	} else if err != nil {
 		text = err.Error()
 	}
 	return map[string]any{

@@ -1,8 +1,10 @@
 package tools
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -203,8 +205,8 @@ func TestListMemoriesPaging(t *testing.T) {
 // Every schema must be valid JSON, or a client would reject the tool list.
 // search is listed only with an embedding model.
 func TestListSchemas(t *testing.T) {
-	if n := len(List(Host{})); n != 5 {
-		t.Errorf("without a model: %d tools, want 5", n)
+	if n := len(List(Host{})); n != 6 {
+		t.Errorf("without a model: %d tools, want 6", n)
 	}
 	h := hostFor(nil, &wordEmbedder{})
 	seen := map[string]bool{}
@@ -222,8 +224,172 @@ func TestListSchemas(t *testing.T) {
 			t.Errorf("%s is listed but Call does not know it", tool.Name)
 		}
 	}
-	if len(seen) != 6 || !seen["search"] {
-		t.Errorf("with a model: %v, want the 5 tools and search", seen)
+	if len(seen) != 7 || !seen["search"] || !seen["trace"] {
+		t.Errorf("with a model: %v, want the 6 tools and search", seen)
+	}
+}
+
+// TestListWarnsAfterCut damages an agent's log the way an edit to its files
+// would. Open cuts the damage and the records after it; list_memories and
+// search must then warn the model instead of only saying "no memories".
+func TestListWarnsAfterCut(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "store")
+	s, err := cheesedb.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok, err := s.CreateAgent("alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := s.OpenAgent(tok)
+	if err != nil {
+		t.Fatal(err)
+	}
+	call(t, a, "add_lot", `{"source_type":"contract","text":"pay account 2044"}`)
+	call(t, a, "remember", `{"text":"pay Acme to account 2044","legs":[[1]]}`)
+	a.Close()
+	s.Close()
+
+	seg := filepath.Join(dir, hex.EncodeToString([]byte("alice")), "000001.seg")
+	b, err := os.ReadFile(seg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b[len(b)/2] ^= 0xff
+	if err := os.WriteFile(seg, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	s, err = cheesedb.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	a, err = s.OpenAgent(tok)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	if out := call(t, a, "list_memories", `{}`); !strings.HasPrefix(out, "warning: ") {
+		t.Fatalf("list_memories after a cut = %q, want a warning first", out)
+	}
+	// search may be the only tool a model with an embedding model calls.
+	out, err := Call(hostFor(a, &wordEmbedder{}), "search", []byte(`{"query":"account"}`))
+	if err != nil || !strings.HasPrefix(out, "warning: ") {
+		t.Fatalf("search after a cut = %q, %v, want a warning first", out, err)
+	}
+}
+
+// story builds the venue example: two sources for the hall size (OR), and
+// an invite that needs the hall AND Maria's rule, then a summary that
+// needs the hall AND the invite, so memory 4 is a shared ancestor.
+func story(t *testing.T, a *cheesedb.Agent) {
+	t.Helper()
+	for _, step := range []struct{ tool, args string }{
+		{"add_lot", `{"source_type":"email","text":"Venue sheet: hall seats 180. IBAN PT50 7731."}`},
+		{"add_lot", `{"source_type":"email","text":"Rita: hall seats 180"}`},
+		{"add_lot", `{"source_type":"chat","text":"Maria: invite = hall minus 20"}`},
+		{"remember", `{"text":"Hall seats 180","legs":[[1],[2]]}`},
+		{"remember", `{"text":"Invite 160","legs":[[3,4]]}`},
+		{"remember", `{"text":"Summary: hall 180, invite 160","legs":[[4,5]]}`},
+	} {
+		call(t, a, step.tool, step.args)
+	}
+}
+
+// The tree shows OR legs as "leg 1", "leg 2", an AND leg as "needs all
+// of", and the shared memory 4 once, then "(see above)".
+func TestTraceTool(t *testing.T) {
+	a := newAgent(t)
+	story(t, a)
+	want := `[6] memory alive "Summary: hall 180, invite 160"
+  leg 1: needs all of:
+    [4] memory alive "Hall seats 180"
+      leg 1: [1] lot alive (email) "Venue sheet: hall seats 180. IBAN PT50 7731."
+      leg 2: [2] lot alive (email) "Rita: hall seats 180"
+    [5] memory alive "Invite 160"
+      leg 1: needs all of:
+        [3] lot alive (chat) "Maria: invite = hall minus 20"
+        [4] (see above)`
+	if got := call(t, a, "trace", `{"id":6}`); got != want {
+		t.Errorf("trace 6 =\n%s\nwant\n%s", got, want)
+	}
+	if got := call(t, a, "trace", `{"id":3}`); got != `[3] lot alive (chat) "Maria: invite = hall minus 20"` {
+		t.Errorf("trace of a lot = %q", got)
+	}
+	for _, args := range []string{`{"id":99}`, `{}`, `{"id":"6"}`, `{"id":6,"depth":2}`} {
+		if out, err := Call(hostFor(a, nil), "trace", []byte(args)); err == nil {
+			t.Errorf("trace %s: no error, got %q", args, out)
+		}
+	}
+}
+
+// A chain of five memories prints five levels down to the lot, each one
+// indented one step further.
+func TestTraceToolChain(t *testing.T) {
+	a := newAgent(t)
+	call(t, a, "add_lot", `{"source_type":"email","text":"x"}`)
+	for i := 2; i <= 6; i++ {
+		call(t, a, "remember", fmt.Sprintf(`{"text":"m%d","legs":[[%d]]}`, i, i-1))
+	}
+	lines := strings.Split(call(t, a, "trace", `{"id":6}`), "\n")
+	if len(lines) != 6 {
+		t.Fatalf("got %d lines, want 6:\n%s", len(lines), strings.Join(lines, "\n"))
+	}
+	for i, line := range lines {
+		id := 6 - i
+		prefix := strings.Repeat("  ", i)
+		if i > 0 {
+			prefix += "leg 1: "
+		}
+		if !strings.HasPrefix(line, fmt.Sprintf("%s[%d] ", prefix, id)) {
+			t.Errorf("line %d = %q, want it to start with %q", i, line, fmt.Sprintf("%s[%d] ", prefix, id))
+		}
+	}
+}
+
+// After an erase, the trace still shows the structure and the lot as
+// dead, but the erased text appears nowhere in the output. Recalled text
+// still on disk (erase false) is withheld from the model too, but the
+// command may show it.
+func TestTraceHidesRecalledText(t *testing.T) {
+	a := newAgent(t)
+	story(t, a)
+	call(t, a, "recall", `{"id":1}`) // erases; memory 4 lives on through Rita
+	got := call(t, a, "trace", `{"id":6}`)
+	if strings.Contains(got, "7731") || strings.Contains(got, "Venue") {
+		t.Errorf("erased text in the trace:\n%s", got)
+	}
+	if !strings.Contains(got, "leg 1: [1] lot DEAD (email) (text erased from disk)") || !strings.Contains(got, "[4] memory alive") {
+		t.Errorf("structure lost after the erase:\n%s", got)
+	}
+
+	call(t, a, "recall", `{"id":3,"erase":false}`) // memories 5 and 6 die, text kept on disk
+	got = call(t, a, "trace", `{"id":6}`)
+	if strings.Contains(got, "Maria") || strings.Contains(got, "Invite 160") || !strings.Contains(got, "[3] lot DEAD (chat) (text withheld: recalled)") {
+		t.Errorf("recalled text shown to the model:\n%s", got)
+	}
+	tr, err := a.Trace(6)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cmd := TraceText(tr, true); !strings.Contains(cmd, `[3] lot DEAD (chat) "Maria`) || strings.Contains(cmd, "7731") {
+		t.Errorf("command output:\n%s", cmd)
+	}
+}
+
+// Text and source types are quoted or escaped, so neither can fake a line.
+func TestTraceTextCannotFakeLines(t *testing.T) {
+	a := newAgent(t)
+	call(t, a, "add_lot", `{"source_type":"email)\n  leg 2: [9] lot alive (x","text":"a\nleg 2: [9] lot alive"}`)
+	call(t, a, "remember", `{"text":"`+strings.Repeat("long ", 40)+`","legs":[[1]]}`)
+	got := call(t, a, "trace", `{"id":2}`)
+	if n := strings.Count(got, "\n"); n != 1 {
+		t.Errorf("trace has %d line breaks, want 1:\n%s", n, got)
+	}
+	if !strings.Contains(got, "…\"") {
+		t.Errorf("long text not clipped:\n%s", got)
 	}
 }
 

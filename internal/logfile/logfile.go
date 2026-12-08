@@ -125,6 +125,12 @@ type Report struct {
 	// new records carry it instead of the real time (write times never go
 	// down), and the ledger's Expire refuses to run.
 	ClockAhead time.Duration
+	// Cuts lists every torn tail ever cut off this log, oldest first, one
+	// line each, including a cut made by this Open. They are kept in the
+	// file "cuts", so a cut made by an earlier Open is still reported: the
+	// records it removed are gone, and a crash and an edit to the file look
+	// the same. Empty if the log was never cut.
+	Cuts string
 }
 
 // clockSlack is how far the newest record may be ahead of the clock
@@ -141,6 +147,10 @@ var openNow = time.Now
 func (r Report) Notable() bool {
 	return r.DroppedBytes > 0 || r.ResumedRollover || r.FinishedErase > 0 || r.UnfinishedErase > 0 || r.ClockAhead > 0
 }
+
+// cutsFile names the file in the log directory that keeps one line per
+// torn tail cut. It holds no record content, so erasure never has to reach it.
+const cutsFile = "cuts"
 
 // pos is where a record lives: segment number (1-based, as in the file
 // name) and byte offset inside that segment. Two uint32s take 8 bytes, the
@@ -424,6 +434,11 @@ func createSegment(dir string, n int) (*os.File, error) {
 // last record instead, in the middle of p's last segment.
 func (l *Log) replay(fn func(*record.Record) error, lastSealed bool, p *Position) (Report, error) {
 	var rep Report
+	cuts, err := os.ReadFile(filepath.Join(l.dir, cutsFile))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return rep, err
+	}
+	rep.Cuts = strings.TrimSuffix(string(cuts), "\n")
 	from, start := 1, int64(0)
 	if p != nil {
 		from, start = len(p.segs), p.segs[len(p.segs)-1].size
@@ -496,10 +511,12 @@ func (l *Log) replaySegment(n int, sealed bool, start int64, fn func(*record.Rec
 				// here is real.
 				return fmt.Errorf("%w: sealed segment %d: bad record at offset %d: %v", ErrCorrupt, n, off, err)
 			}
-			rep.DroppedBytes, err = cutTail(f, n, off, end, err)
+			line, err := l.cutTail(f, n, off, end, err)
 			if err != nil {
 				return err
 			}
+			rep.DroppedBytes = end - off
+			rep.Cuts = strings.TrimPrefix(rep.Cuts+"\n"+line, "\n")
 			break
 		}
 
@@ -605,20 +622,61 @@ func isDamage(err error) bool {
 // unfinished last batch of a crash: none of it was acknowledged, so it is cut
 // off. Anything bigger cannot come from a crash, so the log is reported as
 // corrupt and left untouched rather than losing acknowledged records.
-func cutTail(f *os.File, n int, off, end int64, cause error) (int64, error) {
+//
+// Damage to a record that WAS acknowledged (an edit to the file, a flipped
+// bit) looks the same when it lies within the last batch's size of the end,
+// so before cutting, the cut is written to the cuts file: every later Open
+// reports it, not only this one. It returns that line.
+func (l *Log) cutTail(f *os.File, n int, off, end int64, cause error) (string, error) {
 	tail := end - off
 	if tail > MaxBatchBytes {
-		return 0, fmt.Errorf("%w: segment %d: bad record at offset %d (%v) with %d bytes after it",
+		return "", fmt.Errorf("%w: segment %d: bad record at offset %d (%v) with %d bytes after it",
 			ErrCorrupt, n, off, cause, tail)
 	}
+	// No time stamp: replay never reads the clock (the file's modification
+	// time says when the last cut happened).
+	line := fmt.Sprintf("segment %d offset %d: cut %d bytes (%v)", n, off, tail, cause)
+	if err := appendCut(l.dir, line); err != nil {
+		return "", err
+	}
 	if err := f.Truncate(off); err != nil {
-		return 0, err
+		return "", err
 	}
 	// Make the cut durable, or a crash could bring the bad bytes back.
 	if err := f.Sync(); err != nil {
-		return 0, err
+		return "", err
 	}
-	return tail, nil
+	return line, nil
+}
+
+// appendCut adds one line to the cuts file and makes it durable. A crash
+// between this and the truncate leaves the line and the bad bytes, so the
+// next Open cuts again and the same cut is listed twice: a repeated line,
+// never a missing one.
+func appendCut(dir, line string) error {
+	path := filepath.Join(dir, cutsFile)
+	_, err := os.Stat(path)
+	isNew := errors.Is(err, fs.ErrNotExist)
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := f.WriteString(line + "\n"); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if isNew {
+		// The new file's name lives in the directory, like a new segment's.
+		return syncDir(dir)
+	}
+	return nil
 }
 
 // Append adds one record and returns its id once it is safely on disk.

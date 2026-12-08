@@ -64,6 +64,8 @@ type (
 	Mode      = ledger.Mode
 	Reason    = ledger.Reason
 	Item      = ledger.Item
+	Trace     = ledger.Trace
+	TraceNode = ledger.TraceNode
 	Kind      = record.Type
 	Report    = logfile.Report
 	Hit       = ledger.Hit
@@ -110,6 +112,9 @@ var (
 	ErrScopeLink   = ledger.ErrScopeLink
 	ErrScopeExists = ledger.ErrScopeExists
 	ErrClock       = ledger.ErrClock
+	// ErrChanged means RecallWith removed nothing: the recall would now
+	// remove something other than RecallOptions.Expect.
+	ErrChanged = ledger.ErrChanged
 
 	// ErrNeedRoot means the call changes the whole agent (Compact, indexes,
 	// scopes), so a handle limited to a scope may not make it.
@@ -873,6 +878,51 @@ func (a *Agent) RecallCount(id ID, m Mode, r Reason) (RecallResult, error) {
 	return a.split(l, removed), err
 }
 
+// RecallOptions are the optional parts of a recall (RecallWith).
+type RecallOptions struct {
+	// Cause is the lot or memory that showed the recalled item was wrong,
+	// such as the user's correction; 0 for none. It is kept in the RECALL
+	// record for good, erasure included, and Get reports it
+	// (Item.RecalledBecause): the answer to "why was this removed?". It
+	// must be a live lot or memory this handle can see, not the recalled
+	// item, and not removed by this recall.
+	Cause ID
+	// Expect, if set, makes the recall happen only if it would remove
+	// exactly this, as WouldRecallCount reported it. The check and the
+	// recall happen under the agent's write lock, so nothing can change in
+	// between: if another writer made something new depend on the item
+	// since the preview, the recall removes nothing and returns ErrChanged.
+	// Use it when a person or a model approved a preview, so the recall
+	// never removes more than they saw.
+	Expect *RecallResult
+}
+
+// RecallWith is RecallCount with options: a cause to record, and what the
+// recall is expected to remove.
+func (a *Agent) RecallWith(id ID, m Mode, r Reason, o RecallOptions) (RecallResult, error) {
+	l, err := a.ledger()
+	if err != nil {
+		return RecallResult{}, err
+	}
+	if err := a.check(l, id, true); err != nil {
+		return RecallResult{}, err
+	}
+	if o.Cause != 0 {
+		if err := a.check(l, o.Cause, false); err != nil {
+			return RecallResult{}, err
+		}
+	}
+	var ok func([]ID) bool
+	if want := o.Expect; want != nil {
+		ok = func(would []ID) bool {
+			got := a.split(l, would)
+			return got.Elsewhere == want.Elsewhere && slices.Equal(got.Removed, want.Removed)
+		}
+	}
+	removed, err := l.RecallWith(id, m, r, o.Cause, ok)
+	return a.split(l, removed), err
+}
+
 // split divides removed into what a sees and a count of the rest.
 func (a *Agent) split(l *ledger.Ledger, removed []ID) RecallResult {
 	seen := a.visible(l, removed)
@@ -966,11 +1016,19 @@ func (a *Agent) Get(id ID) (Item, error) {
 		return Item{}, err
 	}
 	it, err := l.Get(id)
-	if err != nil || a.scope == "" {
+	if err != nil {
 		return it, err
 	}
-	// A scoped handle sees only the parents it could Get itself: an id
-	// outside its view would tell it something exists there.
+	return a.limit(l, it), nil
+}
+
+// limit hides from a scoped handle what lies outside its view: it sees
+// only the parents it could Get itself (an id outside its view would tell
+// it something exists there), counted in Hidden, and no cause from outside.
+func (a *Agent) limit(l *ledger.Ledger, it Item) Item {
+	if a.scope == "" {
+		return it
+	}
 	legs := it.Legs[:0:0]
 	for _, leg := range it.Legs {
 		seen := a.visible(l, leg)
@@ -980,7 +1038,10 @@ func (a *Agent) Get(id ID) (Item, error) {
 		}
 	}
 	it.Legs = legs
-	return it, nil
+	if it.RecalledBecause != 0 && a.check(l, it.RecalledBecause, false) != nil {
+		it.RecalledBecause = 0 // a cause outside the view stays unnamed, like a parent
+	}
+	return it
 }
 
 // Scopes lists the scopes this handle can see, in path order, with how
@@ -1002,6 +1063,35 @@ func (a *Agent) Scopes() ([]ScopeInfo, error) {
 		}
 	}
 	return out, nil
+}
+
+// Trace returns a lot or memory and every lot and memory it was built on,
+// down to the lots, with their legs, status and source types: the answer
+// to "why does the agent believe this?". It only reads. Erased records
+// appear with their structure but no text.
+//
+// A scoped handle traces only what it can see: nodes outside its view are
+// left out, and each node it keeps shows only visible parents (as Get).
+func (a *Agent) Trace(id ID) (Trace, error) {
+	l, err := a.ledger()
+	if err != nil {
+		return Trace{}, err
+	}
+	if err := a.check(l, id, false); err != nil {
+		return Trace{}, err
+	}
+	t, err := l.Trace(id)
+	if err != nil || a.scope == "" {
+		return t, err
+	}
+	nodes := t.Nodes[:0:0]
+	for _, n := range t.Nodes {
+		if a.check(l, n.ID, false) == nil {
+			nodes = append(nodes, TraceNode{Item: a.limit(l, n.Item)})
+		}
+	}
+	t.Nodes = nodes
+	return t, nil
 }
 
 // Compact erases the content of every dead lot or memory that still has it

@@ -133,8 +133,12 @@ func workload(l *Ledger, rng *rand.Rand, n int, erase bool) {
 			p := where()
 			p.Role = RoleSummary
 			l.RememberIn(p, []byte("summary text"), Leg{pick(), pick(), pick()})
-		case r < 18:
+		case r < 17:
 			l.Recall(pick(), Mode(1+rng.IntN(2)), Untrusted)
+		case r < 18:
+			// With a cause: often refused (a dead or removed cause), which
+			// is fine; the ones that pass must survive a snapshot.
+			l.RecallWith(pick(), Mode(1+rng.IntN(2)), Untrusted, pick(), nil)
 		case erase && r == 18:
 			l.Recall(pick(), Mode(1+rng.IntN(2)), Erase)
 		case erase:
@@ -518,7 +522,7 @@ func TestInterruptedEraseAfterSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := raw.AppendBatch([]logfile.Entry{{Type: record.TypeRecall, Structure: encodeRecall(r.c, Fair, Erase)}}); err != nil {
+	if _, err := raw.AppendBatch([]logfile.Entry{{Type: record.TypeRecall, Structure: encodeRecall(r.c, Fair, Erase, 0)}}); err != nil {
 		t.Fatal(err)
 	}
 	raw.Close()
@@ -541,7 +545,7 @@ func TestInterruptedEraseInSnapshot(t *testing.T) {
 	l := mustOpen(t, dir)
 	r := buildRef(t, l)
 	// What Recall does, without the erase at the end.
-	id := must(l.log.AppendBatch([]logfile.Entry{{Type: record.TypeRecall, Structure: encodeRecall(r.c, Fair, Erase)}}))
+	id := must(l.log.AppendBatch([]logfile.Entry{{Type: record.TypeRecall, Structure: encodeRecall(r.c, Fair, Erase, 0)}}))
 	must(l.st.recall(ID(id), r.c, Fair))
 	l.st.eraseTargets = append(l.st.eraseTargets, r.c)
 	if err := l.saveSnapshot(); err != nil {

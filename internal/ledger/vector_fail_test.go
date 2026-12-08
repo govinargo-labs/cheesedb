@@ -52,7 +52,7 @@ func eraseGone(t *testing.T, dir string, r refExample) {
 func TestOpenWithBrokenIndexLeavesErasePending(t *testing.T) {
 	l, dir, r := newIndexed(t)
 	l.Close()
-	appendRaw(t, dir, logfile.Entry{Type: record.TypeRecall, Structure: encodeRecall(r.c, Fair, Erase)})
+	appendRaw(t, dir, logfile.Entry{Type: record.TypeRecall, Structure: encodeRecall(r.c, Fair, Erase, 0)})
 	meta := filepath.Join(dir, indexFolder("default"), metaFile)
 	b := must(os.ReadFile(meta))
 	b[8] ^= 0xff // a label byte: only the crc notices
@@ -101,7 +101,7 @@ func TestOpenWithUnwritableIndex(t *testing.T) {
 	needPermissions(t)
 	l, dir, r := newIndexed(t)
 	l.Close()
-	appendRaw(t, dir, logfile.Entry{Type: record.TypeRecall, Structure: encodeRecall(r.c, Fair, Erase)})
+	appendRaw(t, dir, logfile.Entry{Type: record.TypeRecall, Structure: encodeRecall(r.c, Fair, Erase, 0)})
 	ixDir := filepath.Join(dir, indexFolder("default"))
 	if err := os.Chmod(ixDir, 0o500); err != nil { // the rewrite cannot create its copy
 		t.Fatal(err)

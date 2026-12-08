@@ -1,6 +1,7 @@
 package ledger
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -36,9 +37,9 @@ func TestStructureRoundTrip(t *testing.T) {
 		t.Errorf("scope: got %d %d, %v", parent, k, err)
 	}
 
-	target, m, r, err := decodeRecall(encodeRecall(42, Strict, Erase), 50)
-	if err != nil || target != 42 || m != Strict || r != Erase {
-		t.Errorf("recall: got %d %d %d, %v", target, m, r, err)
+	target, m, r, cause, err := decodeRecall(encodeRecall(42, Strict, Erase, 7), 50)
+	if err != nil || target != 42 || m != Strict || r != Erase || cause != 7 {
+		t.Errorf("recall: got %d %d %d cause %d, %v", target, m, r, cause, err)
 	}
 
 	tag := [tagSize]byte{1, 2, 3, 4, 5, 6, 7, 8}
@@ -146,15 +147,19 @@ func TestDecodeRejectsMalformed(t *testing.T) {
 
 	recall := map[string][]byte{
 		"empty":           nil,
-		"target 0":        append(uv(0), byte(Fair), byte(Untrusted)),
-		"target = own id": append(uv(self), byte(Fair), byte(Untrusted)),
-		"mode 0":          append(uv(3), 0, byte(Untrusted)),
-		"reason 9":        append(uv(3), byte(Fair), 9),
+		"target 0":        append(uv(0), byte(Fair), byte(Untrusted), 0),
+		"target = own id": append(uv(self), byte(Fair), byte(Untrusted), 0),
+		"mode 0":          append(uv(3), 0, byte(Untrusted), 0),
+		"reason 9":        append(uv(3), byte(Fair), 9, 0),
 		"no reason":       append(uv(3), byte(Fair)),
-		"trailing byte":   append(uv(3), byte(Fair), byte(Untrusted), 0),
+		"cause as 0":      append(uv(3), byte(Fair), byte(Untrusted), 0),
+		"cause = target":  append(append(uv(3), byte(Fair), byte(Untrusted)), uv(3)...),
+		"cause = own id":  append(append(uv(3), byte(Fair), byte(Untrusted)), uv(self)...),
+		"cause after":     append(append(uv(3), byte(Fair), byte(Untrusted)), uv(self+1)...),
+		"trailing byte":   append(uv(3), byte(Fair), byte(Untrusted), 2, 0),
 	}
 	for name, b := range recall {
-		if _, _, _, err := decodeRecall(b, self); !errors.Is(err, errMalformed) {
+		if _, _, _, _, err := decodeRecall(b, self); !errors.Is(err, errMalformed) {
 			t.Errorf("recall %s: got %v, want errMalformed", name, err)
 		}
 	}
@@ -203,10 +208,32 @@ func TestDecodeRejectsMalformed(t *testing.T) {
 // uvarint), which binary.Uvarint accepts; the decoders do not, so every
 // structure has exactly one valid encoding.
 func TestOverlongUvarintRefused(t *testing.T) {
-	if _, _, _, err := decodeRecall([]byte{0x81, 0x00, byte(Fair), byte(Untrusted)}, 5); !errors.Is(err, errMalformed) {
+	if _, _, _, _, err := decodeRecall([]byte{0x81, 0x00, byte(Fair), byte(Untrusted), 0}, 5); !errors.Is(err, errMalformed) {
 		t.Fatalf("got %v, want errMalformed", err)
 	}
-	if target, _, _, err := decodeRecall([]byte{0x01, byte(Fair), byte(Untrusted)}, 5); err != nil || target != 1 {
+	if _, _, _, _, err := decodeRecall([]byte{0x01, byte(Fair), byte(Untrusted), 0x82, 0x00}, 5); !errors.Is(err, errMalformed) {
+		t.Fatalf("padded cause: got %v, want errMalformed", err)
+	}
+	if target, _, _, _, err := decodeRecall([]byte{0x01, byte(Fair), byte(Untrusted)}, 5); err != nil || target != 1 {
 		t.Fatalf("the short form: %d, %v", target, err)
+	}
+}
+
+// TestRecallWithoutCauseIsV060: v0.6.0 wrote RECALL structure as target,
+// mode, reason, with no cause. Those records must still decode (cause 0), and
+// a recall without a cause must still be written exactly that way, or a store
+// made with v0.6.0 would be reported as corrupt.
+func TestRecallWithoutCauseIsV060(t *testing.T) {
+	v060 := append(binary.AppendUvarint(nil, 3), byte(Fair), byte(Erase))
+	target, m, r, cause, err := decodeRecall(v060, 9)
+	if err != nil || target != 3 || m != Fair || r != Erase || cause != 0 {
+		t.Fatalf("v0.6.0 recall: %d %d %d %d %v", target, m, r, cause, err)
+	}
+	if got := encodeRecall(3, Fair, Erase, 0); !bytes.Equal(got, v060) {
+		t.Fatalf("a recall with no cause is written as %x, v0.6.0 wrote %x", got, v060)
+	}
+	with := encodeRecall(3, Fair, Erase, 7)
+	if _, _, _, cause, err := decodeRecall(with, 9); err != nil || cause != 7 {
+		t.Fatalf("recall with cause 7: %d, %v", cause, err)
 	}
 }

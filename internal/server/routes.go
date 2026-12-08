@@ -57,6 +57,13 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /v1/admin/agents/delete", s.withAdmin(s.deleteAgent))
 	m.HandleFunc("GET /v1/admin/status", s.withAdmin(s.status))
 
+	for pattern, f := range s.opts.AgentRoutes {
+		m.HandleFunc(pattern, s.withAgent(func(w http.ResponseWriter, r *http.Request, a *cheesedb.Agent) {
+			r.Body = http.MaxBytesReader(w, r.Body, maxBody)
+			f(w, r, a)
+		}))
+	}
+
 	// Anything else, including a known path with the wrong method, gets the
 	// same JSON error shape as every other refusal.
 	m.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
@@ -213,10 +220,19 @@ func (s *Server) get(w http.ResponseWriter, r *http.Request, a *cheesedb.Agent) 
 	if it.Expires != 0 {
 		out["expires"] = it.Expires
 	}
+	if it.RecalledBecause != 0 {
+		out["recalled_because"] = it.RecalledBecause
+	}
 	if it.Expired {
 		out["expired"] = true
 	}
-	if it.Data != nil {
+	// A recalled item's text is withheld even while it is still on disk
+	// (recalled as untrusted, or not yet compacted), as the MCP get does:
+	// a recalled source may be a prompt injection or private data, and an
+	// API that hands it back would undo the recall for any client.
+	if !it.Alive && it.Data != nil {
+		out["withheld"] = true
+	} else if it.Data != nil {
 		if utf8.Valid(it.Data) {
 			out["text"] = string(it.Data)
 		} else {
@@ -314,6 +330,16 @@ type recallIn struct {
 	ID     cheesedb.ID `json:"id"`
 	Mode   string      `json:"mode"`
 	Reason string      `json:"reason"`
+	// Because: the lot or memory that showed the item was wrong, kept
+	// with the recall for good (RecallOptions.Cause). Optional.
+	Because cheesedb.ID `json:"because"`
+	// Expect: what the preview said the recall would remove. If given,
+	// the recall happens only if that is still exactly so, or answers
+	// 409 changed (RecallOptions.Expect). Optional.
+	Expect *struct {
+		Removed   []cheesedb.ID `json:"removed"`
+		Elsewhere int           `json:"elsewhere"`
+	} `json:"expect"`
 }
 
 // mode reads "fair" or "strict". There is no default: a recall cannot be
@@ -348,7 +374,11 @@ func (s *Server) recall(w http.ResponseWriter, r *http.Request, a *cheesedb.Agen
 		s.writeErr(w, badRequest(`reason must be "untrusted" or "erase"`))
 		return
 	}
-	res, err := a.RecallCount(in.ID, mode, reason)
+	o := cheesedb.RecallOptions{Cause: in.Because}
+	if in.Expect != nil {
+		o.Expect = &cheesedb.RecallResult{Removed: in.Expect.Removed, Elsewhere: in.Expect.Elsewhere}
+	}
+	res, err := a.RecallWith(in.ID, mode, reason, o)
 	if err != nil {
 		s.writeErr(w, err)
 		return

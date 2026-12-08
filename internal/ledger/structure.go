@@ -287,26 +287,46 @@ func decodeScope(b []byte, self ID) (ID, ScopeKind, error) {
 	return parent, k, nil
 }
 
-func encodeRecall(target ID, m Mode, r Reason) []byte {
+// encodeRecall encodes a RECALL record's structure: target, mode, reason,
+// and cause, the lot or memory that showed the target was wrong (0 = none).
+// It is structure, so an erase never removes it: "3 was recalled because
+// of 12" stays readable for good, even once both texts are gone.
+// The cause is written only when there is one: v0.6.0 wrote RECALL records
+// without the field, and they must still read the same (as "no cause").
+func encodeRecall(target ID, m Mode, r Reason, cause ID) []byte {
 	b := binary.AppendUvarint(nil, uint64(target))
-	return append(b, byte(m), byte(r))
+	b = append(b, byte(m), byte(r))
+	if cause == 0 {
+		return b
+	}
+	return binary.AppendUvarint(b, uint64(cause))
 }
 
-func decodeRecall(b []byte, self ID) (ID, Mode, Reason, error) {
+func decodeRecall(b []byte, self ID) (target ID, m Mode, r Reason, cause ID, err error) {
 	d := decoder{b: b}
-	target := ID(d.uvarint())
-	m := Mode(d.byte())
-	r := Reason(d.byte())
+	target = ID(d.uvarint())
+	m = Mode(d.byte())
+	r = Reason(d.byte())
+	// No bytes left: no cause (how v0.6.0 wrote every RECALL). A cause
+	// written as 0 is refused, so each recall has one encoding only.
+	if len(d.b) > 0 {
+		if cause = ID(d.uvarint()); cause == 0 && d.err == nil {
+			d.err = fmt.Errorf("%w: recall cause written as 0", errMalformed)
+		}
+	}
 	if err := d.finish(); err != nil {
-		return 0, 0, 0, err
+		return 0, 0, 0, 0, err
 	}
 	if target == 0 || target >= self {
-		return 0, 0, 0, fmt.Errorf("%w: recall %d targets id %d", errMalformed, self, target)
+		return 0, 0, 0, 0, fmt.Errorf("%w: recall %d targets id %d", errMalformed, self, target)
 	}
 	if !m.valid() || !r.valid() {
-		return 0, 0, 0, fmt.Errorf("%w: mode %d, reason %d", errMalformed, m, r)
+		return 0, 0, 0, 0, fmt.Errorf("%w: mode %d, reason %d", errMalformed, m, r)
 	}
-	return target, m, r, nil
+	if cause >= self || cause == target {
+		return 0, 0, 0, 0, fmt.Errorf("%w: recall %d gives cause %d", errMalformed, self, cause)
+	}
+	return target, m, r, cause, nil
 }
 
 // tagSize is how much of the target's chain hash a VECTOR record keeps.

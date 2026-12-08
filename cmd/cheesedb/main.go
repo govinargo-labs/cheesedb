@@ -56,6 +56,10 @@
 //	(*Agent).Get(id ID) (Item, error)
 //	    One lot or memory: Item{ID, Kind (cheesedb.KindLot / cheesedb.KindMemory),
 //	    Data, Alive, Redacted}. Data is nil once Redacted.
+//	(*Agent).Trace(id ID) (Trace, error)
+//	    Where a lot or memory comes from: it and everything it was built on,
+//	    each once, in id order. Trace{Root, Nodes []TraceNode}; a TraceNode
+//	    is an Item plus SourceType (lots) and Legs (memories).
 //	(*Agent).Verify() ([32]byte, error)
 //	    Re-checks the whole log on disk; returns the head fingerprint.
 //	    Keep a copy elsewhere to detect a rebuilt or shortened log later.
@@ -74,6 +78,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -82,6 +87,7 @@ import (
 	"time"
 
 	"github.com/govinargo-labs/cheesedb"
+	"github.com/govinargo-labs/cheesedb/internal/tools"
 )
 
 // The home folder and the folders inside it, set by setDirs at startup.
@@ -115,6 +121,8 @@ Looking
   cheesedb show <agent>                       every lot and memory: alive? erased? text
   cheesedb active <agent>                     live memories only
   cheesedb get <agent> <id>                   one record
+  cheesedb trace <agent> <id>                 where a record comes from: its legs,
+                                              down to the sources
   cheesedb find <agent> "<text>"              search the raw files on disk for text
 
 Search by meaning (needs an embedding model in <home>/llm.conf; see embed.go)
@@ -124,7 +132,9 @@ Search by meaning (needs an embedding model in <home>/llm.conf; see embed.go)
   cheesedb index <agent> [drop <name>]        list the agent's indexes, or drop one
 
 Removing
-  cheesedb recall <agent> <id> fair|strict untrusted|erase
+  cheesedb recall <agent> <id> fair|strict untrusted|erase [because <id>]
+                                              "because 12": lot or memory 12 (a correction,
+                                              say) is why; kept with the recall for good
   cheesedb forget <agent> "<what>"            find the memory closest in meaning, show what
                                               would go with it, erase after a yes
                                               (needs the embedding model)
@@ -318,6 +328,7 @@ func run(args []string) error {
 	if len(filterFlags) > 0 && cmd != "active" && cmd != "search" && cmd != "ask" {
 		return fmt.Errorf("%s does not take --since, --until, --type or --from (active, search and ask do)", cmd)
 	}
+	cutWarned = false
 	need := func(n int) error {
 		if len(args) < n {
 			return fmt.Errorf("%s needs %d argument(s); see: cheesedb help", cmd, n)
@@ -365,19 +376,13 @@ func run(args []string) error {
 	if err := need(1); err != nil {
 		return err
 	}
-	s, a, err := openAgent(dataDir, args[0])
+	s, a, err := openNoted(os.Stdout, args[0])
 	if err != nil {
 		return err
 	}
 	defer s.Close()
 	defer a.Close()
-	if rep := a.Report(); rep.Notable() {
-		fmt.Printf("note: opening found %+v\n", rep)
-	}
-	if rep := a.Report(); rep.ClockAhead > 0 {
-		fmt.Printf("note: the newest record was written %s ahead of this computer's clock; until the clock passes it, new records carry that time and expire waits\n",
-			rep.ClockAhead.Round(time.Second))
-	}
+	rep := a.Report()
 	name, args := args[0], args[1:]
 
 	switch cmd {
@@ -405,6 +410,19 @@ func run(args []string) error {
 		it, err := a.Get(cheesedb.ID(id))
 		if err == nil {
 			printItem(it)
+		}
+		return err
+	case "trace":
+		if len(args) < 1 {
+			return errors.New("trace needs <agent> <id>")
+		}
+		id, err := strconv.ParseUint(args[0], 10, 64)
+		if err != nil {
+			return err
+		}
+		t, err := a.Trace(cheesedb.ID(id))
+		if err == nil {
+			fmt.Println(tools.TraceText(t, true))
 		}
 		return err
 	case "find":
@@ -453,10 +471,14 @@ func run(args []string) error {
 		fmt.Printf("erased scope %q: everything in it is dead and its text is gone; memories removed: %v\n", args[0], removed)
 		return nil
 	case "recall":
-		if len(args) < 3 {
-			return errors.New("recall needs <agent> <id> fair|strict untrusted|erase")
+		var because string
+		switch {
+		case len(args) == 5 && args[3] == "because":
+			because = args[4]
+		case len(args) != 3:
+			return errors.New("recall needs <agent> <id> fair|strict untrusted|erase [because <id>]")
 		}
-		return recall(a, name, args[0], args[1], args[2])
+		return recall(a, name, args[0], args[1], args[2], because)
 	case "expire":
 		n, err := a.Expire()
 		if err == nil {
@@ -471,12 +493,64 @@ func run(args []string) error {
 		return err
 	case "verify":
 		head, err := a.Verify()
-		if err == nil {
-			fmt.Printf("OK. head fingerprint: %x\n", head)
+		if err != nil {
+			return err
 		}
-		return err
+		if rep.Cuts != "" {
+			// The chain of what is left checks out, but records were lost:
+			// "OK" would hide that.
+			fmt.Printf("head fingerprint: %x\n", head)
+			return errors.New("NOT OK: the hash chain is intact, but the end of the log was cut off (see the warning above)")
+		}
+		fmt.Printf("OK. head fingerprint: %x\n", head)
+		return nil
 	}
 	return fmt.Errorf("unknown command %q; see: cheesedb help", cmd)
+}
+
+// cutWarned keeps the cut warning to once per command: some commands open
+// the agent several times (forget searches, previews, then erases).
+var cutWarned bool
+
+// openNoted opens agent name for a command and tells the person what the
+// open found: what it repaired, and the cuts the log has had, on every
+// command while any are listed. The MCP server uses openAgent, since its
+// stdout carries only protocol messages.
+func openNoted(w io.Writer, name string) (*cheesedb.Store, *cheesedb.Agent, error) {
+	s, a, err := openAgent(dataDir, name)
+	if err != nil {
+		return nil, nil, err
+	}
+	rep := a.Report()
+	if rep.Notable() {
+		fmt.Fprintf(w, "note: opening found %+v\n", withoutCuts(rep))
+	}
+	if rep.ClockAhead > 0 {
+		fmt.Fprintf(w, "note: the newest record was written %s ahead of this computer's clock; until the clock passes it, new records carry that time and expire waits\n",
+			rep.ClockAhead.Round(time.Second))
+	}
+	if rep.Cuts != "" && !cutWarned {
+		cutWarned = true
+		fmt.Fprint(w, cutWarning(rep.Cuts))
+	}
+	return s, a, nil
+}
+
+// withoutCuts leaves the cuts out of a report, so the note about this open
+// does not repeat the warning that lists them.
+func withoutCuts(rep cheesedb.Report) cheesedb.Report {
+	rep.Cuts = ""
+	return rep
+}
+
+// cutWarning explains the tail cuts an agent's log has had. It is shown on
+// every command, not only on the open that cut, because the cut records
+// are gone for good.
+func cutWarning(cuts string) string {
+	return "warning: the end of this agent's log was cut off, so memories may be missing:\n  " +
+		strings.ReplaceAll(cuts, "\n", "\n  ") + "\n" +
+		"A crash can leave an unfinished write that has to be cut, and an edit to the file looks the same.\n" +
+		"If you kept a head fingerprint from `cheesedb verify`, compare it with the one now.\n"
 }
 
 // tokenPath keeps each agent's token in a file named by the hex of its
@@ -619,6 +693,9 @@ func printItem(it cheesedb.Item) {
 	if !it.Alive {
 		state = "DEAD "
 	}
+	if it.RecalledBecause != 0 {
+		state = fmt.Sprintf("DEAD (because of %d)", it.RecalledBecause)
+	}
 	text := fmt.Sprintf("%q", it.Data)
 	if it.Redacted {
 		text = "(text erased from disk)"
@@ -689,17 +766,23 @@ func active(a *cheesedb.Agent) error {
 	return nil
 }
 
-func recall(a *cheesedb.Agent, name, idArg, modeArg, reasonArg string) error {
+func recall(a *cheesedb.Agent, name, idArg, modeArg, reasonArg, becauseArg string) error {
 	id, err := strconv.ParseUint(idArg, 10, 64)
 	if err != nil {
 		return err
+	}
+	var cause uint64
+	if becauseArg != "" {
+		if cause, err = strconv.ParseUint(becauseArg, 10, 64); err != nil {
+			return fmt.Errorf("because needs an id: %w", err)
+		}
 	}
 	mode := map[string]cheesedb.Mode{"fair": cheesedb.Fair, "strict": cheesedb.Strict}[modeArg]
 	reason := map[string]cheesedb.Reason{"untrusted": cheesedb.Untrusted, "erase": cheesedb.Erase}[reasonArg]
 	if mode == 0 || reason == 0 {
 		return errors.New("recall needs fair|strict and untrusted|erase")
 	}
-	res, err := a.RecallCount(cheesedb.ID(id), mode, reason)
+	res, err := a.RecallWith(cheesedb.ID(id), mode, reason, cheesedb.RecallOptions{Cause: cheesedb.ID(cause)})
 	if err != nil {
 		return err
 	}

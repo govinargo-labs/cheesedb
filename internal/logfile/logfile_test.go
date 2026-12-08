@@ -643,3 +643,38 @@ func TestReplayCallbackErrorStopsOpen(t *testing.T) {
 		t.Fatalf("got %v, want the callback's error", err)
 	}
 }
+
+// TestCutIsReportedLater edits an acknowledged record, as someone with the
+// files could. Within the last batch's size of the end, that looks like a
+// torn tail, so Open cuts it and every record after it. The cut must be
+// reported by that Open and by every later one, which finds no damage left.
+func TestCutIsReportedLater(t *testing.T) {
+	dir := t.TempDir()
+	full, offs := writeOneSegment(t, dir, "pay account 2044", "B", "C")
+	edited := bytes.Replace(full, []byte("2044"), []byte("9999"), 1)
+	writeFile(t, segPath(dir, 1), edited)
+
+	l, rep, _ := mustOpen(t, dir, Options{})
+	l.Close()
+	want := fmt.Sprintf("segment 1 offset %d: cut %d bytes", offs[0], len(full))
+	if rep.Records != 0 || !strings.HasPrefix(rep.Cuts, want) {
+		t.Fatalf("first open: %+v, want 0 records and a cut starting %q", rep, want)
+	}
+
+	l, rep2, _ := mustOpen(t, dir, Options{})
+	if rep2.DroppedBytes != 0 || rep2.Cuts != rep.Cuts {
+		t.Fatalf("later open: %+v, want nothing dropped and the earlier cut %q", rep2, rep.Cuts)
+	}
+
+	// A second cut adds a line; the first stays.
+	mustAppend(t, l, "D")
+	l.Close()
+	b := readFile(t, segPath(dir, 1))
+	writeFile(t, segPath(dir, 1), b[:len(b)-1])
+	l, rep3, _ := mustOpen(t, dir, Options{})
+	l.Close()
+	lines := strings.Split(rep3.Cuts, "\n")
+	if len(lines) != 2 || lines[0] != rep.Cuts || !strings.HasPrefix(lines[1], "segment 1 offset 0: cut ") {
+		t.Fatalf("after a second cut: Cuts = %q, want the first cut then a second", rep3.Cuts)
+	}
+}

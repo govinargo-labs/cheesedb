@@ -335,7 +335,7 @@ func TestEraseCrashes(t *testing.T) {
 	t.Run("after RECALL, before anything erased", func(t *testing.T) {
 		l, dir, r := newIndexed(t)
 		l.Close()
-		appendRaw(t, dir, logfile.Entry{Type: record.TypeRecall, Structure: encodeRecall(r.c, Fair, Erase)})
+		appendRaw(t, dir, logfile.Entry{Type: record.TypeRecall, Structure: encodeRecall(r.c, Fair, Erase, 0)})
 		l, rep, err := Open(dir, logfile.Options{})
 		if err != nil {
 			t.Fatal(err)
@@ -361,7 +361,7 @@ func TestEraseCrashes(t *testing.T) {
 			t.Fatal(err)
 		}
 		lg.Close()
-		appendRaw(t, dir, logfile.Entry{Type: record.TypeRecall, Structure: encodeRecall(r.c, Fair, Erase)})
+		appendRaw(t, dir, logfile.Entry{Type: record.TypeRecall, Structure: encodeRecall(r.c, Fair, Erase, 0)})
 		l, rep, err := Open(dir, logfile.Options{})
 		if err != nil {
 			t.Fatal(err)
@@ -514,7 +514,7 @@ func TestBrokenIndexIsolated(t *testing.T) {
 			os.WriteFile(p, b, 0o600)
 		},
 		"vector for a RECALL": func(t *testing.T, dir string) {
-			appendRaw(t, dir, logfile.Entry{Type: record.TypeRecall, Structure: encodeRecall(2, Fair, Untrusted)}) // id 7
+			appendRaw(t, dir, logfile.Entry{Type: record.TypeRecall, Structure: encodeRecall(2, Fair, Untrusted, 0)}) // id 7
 			appendIndex(t, dir, logfile.Entry{Type: record.TypeVector, Structure: encodeVector(7, tagFor(t, dir, 7)), Data: storedBytes(vecFor(1))})
 		},
 		"NaN in a vector": func(t *testing.T, dir string) {
