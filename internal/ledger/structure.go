@@ -291,9 +291,14 @@ func decodeScope(b []byte, self ID) (ID, ScopeKind, error) {
 // and cause, the lot or memory that showed the target was wrong (0 = none).
 // It is structure, so an erase never removes it: "3 was recalled because
 // of 12" stays readable for good, even once both texts are gone.
+// The cause is written only when there is one: v0.6.0 wrote RECALL records
+// without the field, and they must still read the same (as "no cause").
 func encodeRecall(target ID, m Mode, r Reason, cause ID) []byte {
 	b := binary.AppendUvarint(nil, uint64(target))
 	b = append(b, byte(m), byte(r))
+	if cause == 0 {
+		return b
+	}
 	return binary.AppendUvarint(b, uint64(cause))
 }
 
@@ -302,7 +307,13 @@ func decodeRecall(b []byte, self ID) (target ID, m Mode, r Reason, cause ID, err
 	target = ID(d.uvarint())
 	m = Mode(d.byte())
 	r = Reason(d.byte())
-	cause = ID(d.uvarint())
+	// No bytes left: no cause (how v0.6.0 wrote every RECALL). A cause
+	// written as 0 is refused, so each recall has one encoding only.
+	if len(d.b) > 0 {
+		if cause = ID(d.uvarint()); cause == 0 && d.err == nil {
+			d.err = fmt.Errorf("%w: recall cause written as 0", errMalformed)
+		}
+	}
 	if err := d.finish(); err != nil {
 		return 0, 0, 0, 0, err
 	}

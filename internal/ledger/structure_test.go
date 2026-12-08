@@ -1,6 +1,7 @@
 package ledger
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -151,11 +152,11 @@ func TestDecodeRejectsMalformed(t *testing.T) {
 		"mode 0":          append(uv(3), 0, byte(Untrusted), 0),
 		"reason 9":        append(uv(3), byte(Fair), 9, 0),
 		"no reason":       append(uv(3), byte(Fair)),
-		"no cause":        append(uv(3), byte(Fair), byte(Untrusted)),
+		"cause as 0":      append(uv(3), byte(Fair), byte(Untrusted), 0),
 		"cause = target":  append(append(uv(3), byte(Fair), byte(Untrusted)), uv(3)...),
 		"cause = own id":  append(append(uv(3), byte(Fair), byte(Untrusted)), uv(self)...),
 		"cause after":     append(append(uv(3), byte(Fair), byte(Untrusted)), uv(self+1)...),
-		"trailing byte":   append(uv(3), byte(Fair), byte(Untrusted), 0, 0),
+		"trailing byte":   append(uv(3), byte(Fair), byte(Untrusted), 2, 0),
 	}
 	for name, b := range recall {
 		if _, _, _, _, err := decodeRecall(b, self); !errors.Is(err, errMalformed) {
@@ -213,7 +214,26 @@ func TestOverlongUvarintRefused(t *testing.T) {
 	if _, _, _, _, err := decodeRecall([]byte{0x01, byte(Fair), byte(Untrusted), 0x82, 0x00}, 5); !errors.Is(err, errMalformed) {
 		t.Fatalf("padded cause: got %v, want errMalformed", err)
 	}
-	if target, _, _, _, err := decodeRecall([]byte{0x01, byte(Fair), byte(Untrusted), 0}, 5); err != nil || target != 1 {
+	if target, _, _, _, err := decodeRecall([]byte{0x01, byte(Fair), byte(Untrusted)}, 5); err != nil || target != 1 {
 		t.Fatalf("the short form: %d, %v", target, err)
+	}
+}
+
+// TestRecallWithoutCauseIsV060: v0.6.0 wrote RECALL structure as target,
+// mode, reason, with no cause. Those records must still decode (cause 0), and
+// a recall without a cause must still be written exactly that way, or a store
+// made with v0.6.0 would be reported as corrupt.
+func TestRecallWithoutCauseIsV060(t *testing.T) {
+	v060 := append(binary.AppendUvarint(nil, 3), byte(Fair), byte(Erase))
+	target, m, r, cause, err := decodeRecall(v060, 9)
+	if err != nil || target != 3 || m != Fair || r != Erase || cause != 0 {
+		t.Fatalf("v0.6.0 recall: %d %d %d %d %v", target, m, r, cause, err)
+	}
+	if got := encodeRecall(3, Fair, Erase, 0); !bytes.Equal(got, v060) {
+		t.Fatalf("a recall with no cause is written as %x, v0.6.0 wrote %x", got, v060)
+	}
+	with := encodeRecall(3, Fair, Erase, 7)
+	if _, _, _, cause, err := decodeRecall(with, 9); err != nil || cause != 7 {
+		t.Fatalf("recall with cause 7: %d, %v", cause, err)
 	}
 }

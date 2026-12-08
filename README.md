@@ -436,7 +436,7 @@ Planned work, roughly in order. Plans can change, and nothing here is a promise 
 - **Sources in the search index,** so `forget` can find a source by description too.
 
 **Scale** (v3)
-- **Deleting old segments after a snapshot** (log truncation), and **snapshots of vector indexes**, so the first search does not replay the whole index. Snapshots of the memory graph are done (unreleased).
+- **Deleting old segments after a snapshot** (log truncation), and **snapshots of vector indexes**, so the first search does not replay the whole index. Snapshots of the memory graph are done.
 - Concurrent writers across agents, and log-shipping replication checked by the hash chain.
 
 **Under consideration** (candidates we are weighing, not commitments; each needs a design first)

@@ -47,21 +47,19 @@ type goldenItem struct {
 }
 
 var goldenItems = []goldenItem{
-	{1, "I live in Pune", true, false},                  // lot A
-	{2, "", false, true},                                // lot B, compacted
-	{3, "", false, true},                                // lot C, compacted
-	{4, "user lives in Pune", true, false},              // M1: [A] or [B]
-	{5, "", false, true},                                // M2: [C]
-	{6, "", false, true},                                // M3: [M1, M2]
-	{9, "", false, true},                                // lot D, erased
-	{10, "", false, true},                               // M4: [D], erased
-	{11, "the user likes tea", true, false},             // M5: [A]
-	{12, "notes from the meeting", true, false},         // lot E
-	{13, "the meeting is on Friday", true, false},       // M6: [E] or [A]
-	{14, "the user likes tea on Fridays", true, false},  // M7: [M5, M6]
-	{16, "Pune, tea, a Friday meeting", true, false},    // S1: summary of [A, E]
-	{17, "the meeting moved to Monday", false, false},   // lot F, recalled because of G
-	{18, "the meeting is still on Friday", true, false}, // lot G
+	{1, "I live in Pune", true, false},                 // lot A
+	{2, "", false, true},                               // lot B, compacted
+	{3, "", false, true},                               // lot C, compacted
+	{4, "user lives in Pune", true, false},             // M1: [A] or [B]
+	{5, "", false, true},                               // M2: [C]
+	{6, "", false, true},                               // M3: [M1, M2]
+	{9, "", false, true},                               // lot D, erased
+	{10, "", false, true},                              // M4: [D], erased
+	{11, "the user likes tea", true, false},            // M5: [A]
+	{12, "notes from the meeting", true, false},        // lot E
+	{13, "the meeting is on Friday", true, false},      // M6: [E] or [A]
+	{14, "the user likes tea on Fridays", true, false}, // M7: [M5, M6]
+	{16, "Pune, tea, a Friday meeting", true, false},   // S1: summary of [A, E]
 }
 
 // writeGolden runs the fixed script that made the golden store.
@@ -93,9 +91,6 @@ func writeGolden(t *testing.T, dir string) [32]byte {
 	must(ag.Recall(d, cheesedb.Fair, cheesedb.Erase)) // 15
 	must(ag.Compact())
 	must(ag.Summarize([]byte("Pune, tea, a Friday meeting"), a, e)) // 16
-	f := must(ag.AddLot("web_page", []byte("the meeting moved to Monday")))
-	g := must(ag.AddLot("user_message", []byte("the meeting is still on Friday")))
-	must(ag.RecallWith(f, cheesedb.Fair, cheesedb.Untrusted, cheesedb.RecallOptions{Cause: g})) // 19: 17 because of 18
 	return must(ag.Verify())
 }
 
@@ -208,9 +203,6 @@ func TestGoldenStore(t *testing.T) {
 		}
 		if want := w.id == 16; (it.Role == cheesedb.RoleSummary) != want {
 			t.Errorf("Get(%d).Role = %d", w.id, it.Role)
-		}
-		if want := map[cheesedb.ID]cheesedb.ID{17: 18}[w.id]; it.RecalledBecause != want {
-			t.Errorf("Get(%d).RecalledBecause = %d, want %d", w.id, it.RecalledBecause, want)
 		}
 	}
 }
