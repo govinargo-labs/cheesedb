@@ -47,6 +47,8 @@ What a model can do through the tools (six, and `search` when an embedding model
 - Read live lots and memories (`get`, `list_memories`, `search`), and the structure of any of its own (`trace`: legs, status and source types, but no recalled text). Search returns only memories alive at that moment.
 - Send text to the embedding server, if one is set up: every `remember` sends the memory's text and every `search` its question. The server is chosen by the user and trusted like the LLM itself; a hosted one keeps copies that an `Erase` cannot reach.
 
+- Say why it recalled something (`because`: the id of the correction). The cause is kept in the RECALL record's structure for good, erase included, so "3 was removed because of 12" stays readable even after both texts are gone; a model can name a misleading cause, as it can declare misleading legs.
+
 What it cannot do through the tools:
 - Reach another agent: no tool takes an agent name or id.
 - Read the text of a recalled item. `get` and `trace` withhold it even when the text is still on disk (recalled with `erase: false`, or by a Go program with `Untrusted`), so a recalled injection is not handed back to the model.
@@ -79,6 +81,7 @@ The same tools, served by the memory server at `/mcp` to apps that connect to a 
 - **Two processes on one store, where the lock cannot work.** The file lock is advisory: it stops a second cheesedb, not a program that ignores it. It may not work on network file systems, and some systems (Solaris, AIX) have none.
 - **Denial of service.** An agent can fill the disk, or make its own log slow to replay. Quotas are not built.
 - **Search results against someone with write access.** Editing an index's files can change which ids a search returns (not what a memory says: the text always comes from the main log). The index has its own hash chain, with the same limits as the main one; keep `VerifyIndex`'s head elsewhere to detect a rebuilt chain. Each vector carries a tag from its memory's chain hash, which catches an index and a main log from different histories (a main log restored alone); it is a consistency check, not a defence against someone who rewrites both.
+- **What erasure keeps.** `Erase`, `Compact` and `EraseScope` remove text, vectors and scope names, not structure: ids, legs, source types, scope parents and kinds, expiries, write times and recall causes stay, and `trace` shows them. Someone who can read the log learns that something existed, when, what it was built on and why it was removed, but not what it said.
 - **Truth of the legs.** Callers declare legs. cheesedb cascades over what is declared, not over what an agent "really" read. Over MCP the caller is the model, so a prompt-injected model can declare them wrongly. (v2: recording reads per session as default legs.)
 - **A model with a shell over MCP.** See [the MCP section](#the-local-mcp-server-cheesedb-mcp-v1).
 - **Code execution by agents.** cheesedb stores data; it does not run agents or tools. Agents that execute code need a sandbox per agent (for example wazero, or a process per agent). That is the host's job.
@@ -100,6 +103,11 @@ The same tools, served by the memory server at `/mcp` to apps that connect to a 
 | File lock on the store folder (`LOCK`), taken first in `cheesedb.Open` | A second process (or a second `Open`) writing the same files, or deleting another process's half-created agent |
 | MCP tools: no tool takes an agent; strict argument decoding; `recall` erases by default, after a preview with a confirm code and, where the app supports elicitation, the person's yes; `get` withholds recalled text; one bounded line per message | A model recalling in one careless call, or (with elicitation) without the person's consent; a model reaching another agent through a parameter; a recalled injection being read back; a broken or oversized message ending the session |
 | Redaction (`Erase`, `Compact`): segment rewritten without the content, atomic rename, finished on `Open` after a crash | Erased content remaining in the live files |
+| Recall with `Expect` (`RecallWith`; the MCP recall tool, `POST /v1/recall` with `expect`): the removal checked against the preview under the write lock | A memory written by another app or request between a preview and the confirmed recall being erased without anyone seeing it |
+| Recalled text withheld by the MCP `get` and `trace` and by `GET /v1/items/{id}` | A recalled injection or private text being read back through the tools or the API while it is still on disk |
+| `/mcp` added through the server's own route checks (`AgentRoutes`): token, scope headers, Origin and Host, limits, 2 MiB body; no sessions; no model on the server; server failures answered as "internal error" | MCP over HTTP being a weaker way in than `/v1`; file paths (which name the agent) reaching a client |
+| Scope filter on `Get`, `Trace` and recall causes | A scoped handle learning ids, parents or causes outside its view |
+| `cuts` file written and fsynced before a torn tail is cut; `Report.Cuts` on every open; `cheesedb verify` fails; `list_memories` and `search` warn the model | A cut (a crash, or an edit made to look like one) being reported once and then forgotten |
 | Vector indexes: dead items removed from memory at once; vectors erased before text, finished on `Open` or on the next load of the index (or left pending, text included, while an index is broken); Erase and Compact refused while an index cannot be loaded or a dropped one deleted | A recalled memory found again by search; erased text surviving as its vector |
 
 ## Before any real-world use

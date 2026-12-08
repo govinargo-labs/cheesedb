@@ -25,6 +25,7 @@ cheesedb.Open(dir) -> *Store             the folder holding all agents
   AddLot      register a source
   Remember    store a memory with its legs
   Recall      recall a lot or memory, Fair or Strict
+  RecallWith  Recall with options: the cause to keep, the removal a preview showed
   Active      the memories currently alive
   Get         one lot or memory: kind, data, alive
   Trace       a lot or memory and everything it was built on, down to the lots
@@ -37,10 +38,11 @@ Signatures (package `cheesedb`, wrapping `internal/ledger`):
 - `AddLot(sourceType string, data []byte) (ID, error)`
 - `Remember(data []byte, legs ...Leg) (ID, error)`
 - `Recall(id ID, mode Mode, reason Reason) ([]ID, error)`: returns the memories it newly removed, in id order.
+- `RecallWith(id ID, mode Mode, reason Reason, o RecallOptions) (RecallResult, error)`: `o.Cause` is the lot or memory that showed the item was wrong, kept in the RECALL record for good (section 10, "Recall cause"); `o.Expect` makes the recall happen only if it would remove exactly what a preview (`WouldRecallCount`) said, checked under the write lock, else `ErrChanged` and nothing written. A person or model who approved a preview therefore never loses more than they saw, even with other writers on the agent.
 - `WouldRecall(id ID, mode Mode) ([]ID, error)`: what `Recall` would remove now, without writing anything (a preview, to ask a person before a permanent recall). It walks like `Recall` but keeps the deaths it imagines in maps on the side; a write in between can change the answer, so `Recall`'s own result is the one to trust.
 - `Active() ([]ID, error)`
 - `Get(id ID) (Item, error)`
-- `Trace(id ID) (Trace, error)`: read only. `Trace{Root, Nodes}` lists the root and every ancestor once, in id order (parents first, root last); a `TraceNode` is an `Item` plus `SourceType` (lots) and `Legs` (memories, as ids). The structure comes from the in-memory state, walked up the parent lists with a stack and a seen set, so a shared ancestor costs one visit; the text and source types are read from disk. Redaction keeps the structural section, so an erased record still appears with its legs and source type but no text. `internal/tools.TraceText` prints it as an indented tree for both the command and the MCP tool.
+- `Trace(id ID) (Trace, error)`: read only. `Trace{Root, Nodes}` lists the root and every ancestor once, in id order (parents first, root last); a `TraceNode` is the `Item` that `Get` returns for it (legs, source type, state, scope, recall cause). The ancestor ids come from the in-memory state, walked up the parent lists with a stack and a seen set, so a shared ancestor costs one visit; each node is then read like `Get`. A scoped handle's trace leaves out every node outside its view, and each node shows only visible parents, as `Get` does. Redaction keeps the structural section, so an erased record still appears with its legs and source type but no text. `internal/tools.TraceText` prints it as an indented tree for both the command and the MCP tool.
 - `Verify() ([32]byte, error)`
 
 The example in `README.md` runs as a test (`example_test.go`).
@@ -73,6 +75,9 @@ cheesedb/             module github.com/govinargo-labs/cheesedb
                       browser checks (Origin, Host). warm.go keeps recently used agents
                       open between requests (in RAM; idle and least-recently-used ones
                       close). Never calls a model: vectors arrive in the request.
+                      GET /v1/items/{id} withholds a recalled item's text (withheld:
+                      true); POST /v1/recall takes "because" (the cause) and "expect"
+                      (refused with 409 changed if the removal is no longer that).
                       Options.AgentRoutes lets the command add routes behind the same
                       checks (token, scope headers, limits, body size); that is how
                       /mcp is served, so this package knows nothing about MCP.
@@ -906,6 +911,7 @@ What a scoped handle can and cannot learn:
 - **Cite needs a scope.** `Scope("", cite...)` is refused: the root handle sees everything already, so a cite there would look like a limit that does not exist. The HTTP headers `Cheesedb-Scope` and `Cheesedb-Cite` may each appear once (Cite comma-separated), so a proxy that appends a header instead of replacing it cannot let a client pick its own view.
 - **Source-type filters count only visible lots**, so filtering by a type cannot reveal the type of a source the handle cannot see.
 - **Index vector counts** (`Indexes`) are zero for a scoped handle: they count every scope.
+- **Trace and recall causes stay in view.** `Trace` leaves out ancestors outside the view and hides their ids from the legs it shows (counted in `Hidden`), as `Get` does. A cause given with `RecallWith` must be visible to the handle, and `Item.RecalledBecause` is 0 when the cause lies outside the view.
 - **What is shared:** ids are numbered across the whole agent, so the ids a handle is given, and `Report().Records`, show how much was written in total, but not where or what. `Item.Hidden` counts parents outside the view. The server's access log records request paths, so `DELETE /v1/scopes/<path>` leaves the erased scope's name in that log.
 
 A scope is a filter the caller chooses, not a permission: whoever holds the agent's token can open the whole agent. Tokens bound to a scope are planned.

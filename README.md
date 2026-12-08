@@ -391,7 +391,7 @@ Read these before relying on cheesedb.
   - `Recall(..., Erase)` erases the text of the recalled source and of every dead memory below it before returning.
   - `Recall(..., Untrusted)` hides those memories from the agent, but their text stays in the files until `Compact()`, which runs only when you call it.
   - Memories still alive through another source keep their text.
-- **Erasing keeps the skeleton.** `Erase`, `Compact` and `EraseScope` remove text, vectors and scope names, but keep each record's id, its links, the scope tree's shape, its expiry and when it was written. So the log still shows that something existed, and when, but not what it said.
+- **Erasing keeps the skeleton.** `Erase`, `Compact` and `EraseScope` remove text, vectors and scope names, but keep each record's id, its links, the scope tree's shape, its expiry, when it was written and, for a recall, its cause. So the log still shows that something existed, when, and why it was removed, but not what it said.
 - **Deleting is not secure erasure.** Earlier backups, snapshots and copies keep their data. SSDs and file systems (such as APFS) may keep old blocks after a file is removed.
 - **Agent names are compared byte by byte.** Two names that look the same but are encoded differently in Unicode are two different agents.
 
