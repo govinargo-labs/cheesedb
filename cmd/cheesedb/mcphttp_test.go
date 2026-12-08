@@ -213,7 +213,7 @@ func TestToolErrTextHidesFiles(t *testing.T) {
 // The session /mcp builds for each request never asks the app a question
 // (it could not wait for the answer) and hides file errors.
 func TestHTTPSessionSetup(t *testing.T) {
-	s := newHTTPSession(nil, io.Discard)
+	s := newHTTPSession(nil, nil, io.Discard)
 	s.initialize(json.RawMessage(`{"protocolVersion":"2025-06-18","capabilities":{"elicitation":{}}}`))
 	if s.h.Confirm != nil {
 		t.Error("an HTTP session would ask the app a question")

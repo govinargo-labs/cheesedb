@@ -24,6 +24,7 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -74,7 +75,10 @@ func mcpHTTP(logw io.Writer) server.AgentHandler {
 			server.WriteJSON(w, http.StatusBadRequest, &rpcResponse{JSONRPC: "2.0", Error: &rpcError{-32600, "batches are not supported"}})
 			return
 		}
-		resp := newHTTPSession(a, logw).handle(body)
+		// The server has already checked this header opens a; its hash ties
+		// recall's confirm codes to this caller (tools.Host.Bind).
+		bind := sha256.Sum256([]byte(r.Header.Get("Authorization")))
+		resp := newHTTPSession(a, bind[:], logw).handle(body)
 		if resp == nil { // a notification or a reply: nothing to answer
 			w.WriteHeader(http.StatusAccepted)
 			return
@@ -86,9 +90,9 @@ func mcpHTTP(logw io.Writer) server.AgentHandler {
 // newHTTPSession is the session for one request. The agent was opened for
 // the request and is closed after it, so the tools get it as it is and
 // must not close it.
-func newHTTPSession(a *cheesedb.Agent, logw io.Writer) *mcpSession {
+func newHTTPSession(a *cheesedb.Agent, bind []byte, logw io.Writer) *mcpSession {
 	return &mcpSession{
-		h:       tools.Host{Open: func() (*cheesedb.Agent, func(), error) { return a, func() {}, nil }},
+		h:       tools.Host{Open: func() (*cheesedb.Agent, func(), error) { return a, func() {}, nil }, Bind: bind},
 		noAsk:   true,
 		errText: toolErrText(logw),
 	}

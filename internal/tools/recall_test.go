@@ -253,3 +253,23 @@ func TestRecallBecause(t *testing.T) {
 		t.Fatal("a recalled cause was accepted")
 	}
 }
+
+// A code made for one caller does not fit another's recall, even of the
+// same thing with the same result: on a server, one key signs every
+// agent's codes, so Host.Bind (the caller) is part of what is signed.
+func TestRecallCodeFitsOnlyItsCaller(t *testing.T) {
+	a := referenceAgent(t)
+	alice, bob := hostFor(a, nil), hostFor(a, nil)
+	alice.Bind, bob.Bind = []byte("alice's token hash"), []byte("bob's token hash")
+	preview, _ := Call(alice, "recall", []byte(`{"id":3}`))
+	out, err := Call(bob, "recall", []byte(fmt.Sprintf(`{"id":3,"confirm":%q}`, confirmCode(preview))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(out, "Nothing recalled") {
+		t.Fatalf("another caller's code was accepted:\n%s", out)
+	}
+	if got := call(t, a, "list_memories", `{}`); got != "6: carry an umbrella\n5: Pune is rainy\n4: user lives in Pune" {
+		t.Fatalf("something was recalled: %q", got)
+	}
+}
