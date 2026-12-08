@@ -24,6 +24,8 @@ Report it privately on GitHub instead:
    - the steps to reproduce it (a small test or script is best)
    - the cheesedb version, OS, and how you ran it (library, MCP, CLI, `serve`, Docker)
 
+If you cannot use GitHub, email [hello@cheesedb.dev](mailto:hello@cheesedb.dev) with "Security" in the subject.
+
 ### What happens next
 
 - We reply within **a few days** to confirm we got your report.
