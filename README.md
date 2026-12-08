@@ -1,15 +1,45 @@
-<p align="center"><img src="docs/logo.png" alt="CheeseDB logo: a stack of cheese wheels shaped like a database" width="260"></p>
+<p align="center"><img src="docs/logo.png" alt="CheeseDB logo: a stack of cheese wheels shaped like a database" width="200"></p>
 
-# CheeseDB
+<h1 align="center">CheeseDB</h1>
 
-**A database engine purpose-built for AI memory.**
-Native Go · Provenance-aware · Revocable · Embedded
+<p align="center">
+  <b>Forget a bad source. Down to the last conclusion.</b><br>
+  A database engine purpose-built for AI memory.
+</p>
 
-Every memory knows its sources. Ask it anything in plain English. Recall a bad source, and everything learned from it goes too.
+<p align="center">
+  <a href="https://pkg.go.dev/github.com/govinargo-labs/cheesedb"><img src="https://pkg.go.dev/badge/github.com/govinargo-labs/cheesedb.svg" alt="Go Reference"></a>
+  <a href="https://github.com/govinargo-labs/cheesedb/releases"><img src="https://img.shields.io/github/v/release/govinargo-labs/cheesedb?include_prereleases&label=release" alt="Latest release"></a>
+  <a href="https://github.com/govinargo-labs/cheesedb/actions/workflows/test.yml"><img src="https://github.com/govinargo-labs/cheesedb/actions/workflows/test.yml/badge.svg" alt="Tests"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="License: Apache-2.0"></a>
+</p>
 
-An embedded, append-only, hash-chained memory database for AI agents, written in Go with the standard library only. Use it from Go, from the `cheesedb` command, or from Claude Code, Cursor and other MCP apps.
+<p align="center">
+  <a href="https://cheesedb.dev">Website</a> ·
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#use-from-ai-apps-mcp">MCP</a> ·
+  <a href="https://cheesedb.dev/server.html">Server and Helm</a> ·
+  <a href="BENCHMARKS.md">Benchmarks</a> ·
+  <a href="#limits">Limits</a>
+</p>
 
-Website: **[cheesedb.dev](https://cheesedb.dev)**
+Your AI agent learns from a web page. Later the page turns out to be wrong. Deleting it is not enough: the agent already built other memories and conclusions on it. In CheeseDB every memory knows its sources, so one call removes the bad source **and everything built on it**, while memories that another source still supports stay.
+
+```text
+alice · memory                                          recall(2, fair, erase)
+
+SOURCE    lot 2   Web page: "the satay is peanut-free"        FORGOTTEN
+MEMORIES  mem 3   Allergic to peanuts           (from the user)  KEPT
+          mem 4   The satay sauce has no peanuts  (from lot 2)   ERASED
+          mem 5   The satay is safe to eat     (built on mem 4)  ERASED
+```
+
+- **Forgets at any depth.** A recall follows memories built on memories, down to the last conclusion, in milliseconds.
+- **Erased, with proof.** The text and its search vectors leave the disk; `cheesedb find` searches the raw files to check.
+- **Never comes back.** A forgotten memory is never returned again by get, list or search.
+- **Tamper-evident history.** Every record is chained by hash and checked each time an agent opens.
+
+Written in Go with the standard library only. Use it as an embedded Go library, from the `cheesedb` command, from Claude Code, Cursor and other MCP apps, or as an HTTP server (Docker and Helm).
 
 > **Status: preview.** cheesedb is in active development. It has not yet had an independent security review, and the API and on-disk format may change before v1.0, so it is not yet recommended for production data. See [Limits](#limits) and the [changelog](CHANGELOG.md).
 
@@ -52,7 +82,7 @@ You can model sources and memories in SQL, or as a graph in Neo4j. We did both, 
 
 ¹ A new connection to a server that is already running; booting the Neo4j server took 6.5 to 8.2 s in an earlier run. PostgreSQL and Neo4j ran over TCP on localhost, which adds a round trip to each statement. We wrote the Neo4j model and queries ourselves, and an expert may do better.
 
-These are from the v0.3.0 run, before snapshots. Unreleased snapshots cut cheesedb's startup at 1M memories from about 0.7 s to 90 ms, in a separate run ([BENCHMARKS.md](BENCHMARKS.md)); SQLite still opens about 900x faster.
+These are from the v0.3.0 run, before snapshots. Snapshots (since v0.5.0) cut cheesedb's startup at 1M memories from about 0.7 s to 90 ms, in a separate run ([BENCHMARKS.md](BENCHMARKS.md)); SQLite still opens about 900x faster.
 
 - **Recall is where it wins.** cheesedb keeps the dependency graph in memory and removes 10,000 memories with one write: about 13x faster than Neo4j, 45x faster than SQLite and 370x faster than PostgreSQL. The SQL versions run several statements for each affected memory. A graph database fits the job better, and Neo4j is the closest competitor, but it is still slower.
 - **The rules live in the engine, not in your code.** No memory without a source, no memory built on a recalled source, recalls are permanent, agents cannot see each other. With SQL or a graph database you write and test these yourself.
@@ -423,12 +453,11 @@ Planned work, roughly in order. Plans can change, and nothing here is a promise 
 - **Automatic compaction,** for example when dead text passes a size threshold. Today `Compact()` runs only when you call it.
 - **Encryption per agent.** The record format already reserves a key id for it.
 
-**Memory server** (v2)
-- A server for several programs, over a Unix socket only, with per-agent tokens and access logging.
+**Memory server** (v2; the HTTP server, `/mcp` and per-agent tokens are already here, as a preview)
+- **Sessions approved by a person,** so a token alone cannot recall or erase.
 - **Read tracking:** what an agent read while answering becomes part of what its new memories depend on.
 - **Trust levels per source type,** set by a rule table you configure.
 - **Signed records and signed head fingerprints,** sent to an outside witness, so edits by someone with file access can be detected (see [Limits](#limits)).
-- The MCP server moves onto the memory server, so several apps share one running process.
 
 **Search** (v2.5)
 - **Faster search for large agents:** keeping the index loaded between MCP calls, a lighter load, and an approximate index (IVF).
