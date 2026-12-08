@@ -577,7 +577,7 @@ A record is an 8-byte prefix (`length`, `crc`) followed by a body. The body has 
 | Part | Holds | On redaction |
 |---|---|---|
 | Fixed header | version, type, id, hashes, reserved fields | kept |
-| Structural section | what replay needs to rebuild state: a MEMORY's legs, a RECALL's target, mode and reason, a LOT's source type, the scope and expiry of a LOT or MEMORY, a SCOPE's parent and kind | kept |
+| Structural section | what replay needs to rebuild state: a MEMORY's legs, a RECALL's target, mode, reason and cause (the cause only when one was given), a LOT's source type, the scope and expiry of a LOT or MEMORY, a SCOPE's parent and kind | kept |
 | Content section | 16-byte random salt, then the data (what the lot or memory says) | removed |
 
 Splitting structure from content means erasing what a memory *says* never erases *where it came from*, nor *why it was removed*: a RECALL's cause is structure. After redaction, replay can still rebuild the family tree, and Strict recall can still walk ancestry through a redacted memory.

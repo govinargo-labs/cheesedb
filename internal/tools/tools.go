@@ -53,6 +53,12 @@ type Host struct {
 	// anything. It is called while the store is closed, since a person
 	// may take minutes to answer.
 	Confirm func(question string) (yes bool, err error)
+	// Bind says whose confirm codes these are. One key signs every code
+	// in a process, so on a server that serves many agents a code made
+	// for one agent's preview must not fit another's: the server passes
+	// something unique to the caller (a hash of its token). nil when the
+	// process serves one agent only.
+	Bind []byte
 }
 
 // Embedder turns texts into vectors, one per text, in order.
@@ -668,7 +674,9 @@ func recall(h Host, args []byte) (string, error) {
 	if in.Erase != nil && !*in.Erase {
 		reason = cheesedb.Untrusted
 	}
-	plan := func(a *cheesedb.Agent) (recallPlan, error) { return planRecall(a, in.ID, mode, reason, in.Because) }
+	plan := func(a *cheesedb.Agent) (recallPlan, error) {
+		return planRecall(a, h.Bind, in.ID, mode, reason, in.Because)
+	}
 	const stale = "Nothing recalled: that confirm code does not fit. What the recall would remove has changed, or the code is from another preview.\n"
 	if in.Confirm == "" {
 		p, err := withAgent(h, plan)
@@ -792,7 +800,7 @@ type recallPlan struct {
 	because string        // the cause, as `lot 12 "she studies in Birmingham"`; "" for none
 }
 
-func planRecall(a *cheesedb.Agent, id cheesedb.ID, mode cheesedb.Mode, reason cheesedb.Reason, cause cheesedb.ID) (recallPlan, error) {
+func planRecall(a *cheesedb.Agent, bind []byte, id cheesedb.ID, mode cheesedb.Mode, reason cheesedb.Reason, cause cheesedb.ID) (recallPlan, error) {
 	res, err := a.WouldRecallCount(id, mode) // also refuses an id that is not a lot or memory
 	if err != nil {
 		return recallPlan{}, err
@@ -839,6 +847,12 @@ func planRecall(a *cheesedb.Agent, id cheesedb.ID, mode cheesedb.Mode, reason ch
 		b = binary.LittleEndian.AppendUint64(b, uint64(r))
 	}
 	mac := hmac.New(sha256.New, confirmKey)
+	// Whose code it is: the caller (Host.Bind) and the handle's scope, each
+	// with its length first, so no two of them run together the same way.
+	for _, who := range [][]byte{bind, []byte(a.ScopePath())} {
+		mac.Write(binary.AppendUvarint(nil, uint64(len(who))))
+		mac.Write(who)
+	}
 	mac.Write(b)
 	p.code = hex.EncodeToString(mac.Sum(nil)[:6])
 	return p, nil
