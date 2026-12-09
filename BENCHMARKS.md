@@ -114,34 +114,7 @@ Replay also makes one more short-lived allocation per record: `ChainHash` builds
 
 ### With redaction
 
-From an earlier run. `Read` now holds its lock through the disk read, so a segment rewrite never swaps a file under it. `Get` was re-measured (median of 3) to check that this costs nothing: 1.22 / 1.37 / 1.53 µs at 10k / 100k / 1M, against 1.27 / 1.45 / 1.50 µs before. The paths that write and recall are unchanged. For a separate measurement of the segment rewrite itself, see the next section.
-
-### Erase and Compact (new run, unreleased)
-
-These ledger-only runs use the shared seeded workload and a deterministic
-recall cascade, with no vector index. The Erase cases add a cascade of
-20 or 10,000 memories to a 10,000-memory background and time the complete
-`Recall(..., Fair, Erase)` call, including the durable recall and segment
-rewrite. For Compact, an untimed `Untrusted` recall first marks half of
-the memories dead. The timed `Compact()` rewrites content for those memories
-and the recalled lot. Each iteration opens a fresh copy of the fixture;
-setup, copying, opening, closing and cleanup are excluded.
-
-This is a separate Linux VM run (AMD EPYC 9V74, 2 Go scheduler threads,
-Go 1.27.4 linux/amd64, ext4 virtual disk). Do not compare these timings
-directly with the macOS tables. Each row reports the median of three runs
-with three timed operations per run:
-
-| Operation | Memories before recall | Affected memories | ms/op | B/op | allocs/op |
-|---|---:|---:|---:|---:|---:|
-| Erase | 10,020 | 20 | 13.36 | 4,587,546 | 33,528 |
-| Erase | 20,000 | 10,000 | 27.78 | 13,033,765 | 73,679 |
-| Compact | 10,000 | 5,000 | 12.54 | 5,735,992 | 36,796 |
-| Compact | 100,000 | 50,000 | 131.29 | 55,000,429 | 367,041 |
-
-```sh
-GOMAXPROCS=2 go test -run '^$' -bench '^(BenchmarkErase|BenchmarkCompact)$' -benchmem -benchtime=3x -count=3 ./internal/ledger
-```
+From an earlier run. `Read` now holds its lock through the disk read, so a segment rewrite never swaps a file under it. `Get` was re-measured (median of 3) to check that this costs nothing: 1.22 / 1.37 / 1.53 µs at 10k / 100k / 1M, against 1.27 / 1.45 / 1.50 µs before. The paths that write and recall are unchanged. Redaction itself (a segment rewrite) is not benchmarked yet.
 
 ### Recall walk alone (cheesedb, in memory, no disk)
 
