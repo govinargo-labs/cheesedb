@@ -1,4 +1,4 @@
-<p align="center"><img src="docs/logo.png" alt="CheeseDB logo: a stack of cheese wheels shaped like a database" width="200"></p>
+<p align="center"><img src="docs/logo.png" alt="CheeseDB logo: a stack of cheese wheels shaped like a database, next to the name CheeseDB" width="440"></p>
 
 <h1 align="center">CheeseDB</h1>
 
