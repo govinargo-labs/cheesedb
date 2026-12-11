@@ -1,0 +1,24 @@
+== part 2 direct Untrusted run 1: remember median 4.497ms; delete source with 10000 dependants: 5.379209ms, removed 10000
+   memories still active after delete: 0
+== part 2 direct Untrusted run 2: remember median 4.496541ms; delete source with 10000 dependants: 6.267916ms, removed 10000
+   memories still active after delete: 0
+== part 2 direct Untrusted run 3: remember median 4.5305ms; delete source with 10000 dependants: 7.203166ms, removed 10000
+   memories still active after delete: 0
+== part 2 direct Erase run 1: remember median 4.491875ms; delete source with 10000 dependants: 28.303083ms, removed 10000
+   memories still active after delete: 0
+== part 2 direct Erase run 2: remember median 4.510125ms; delete source with 10000 dependants: 30.481042ms, removed 10000
+   memories still active after delete: 0
+== part 2 direct Erase run 3: remember median 4.571125ms; delete source with 10000 dependants: 21.336416ms, removed 10000
+   memories still active after delete: 0
+== part 2 deep Untrusted run 1: remember median 4.581709ms; delete source with 10000 dependants: 5.326375ms, removed 10000
+   memories still active after delete: 0
+== part 2 deep Untrusted run 2: remember median 4.584084ms; delete source with 10000 dependants: 4.386541ms, removed 10000
+   memories still active after delete: 0
+== part 2 deep Untrusted run 3: remember median 4.664167ms; delete source with 10000 dependants: 6.464709ms, removed 10000
+   memories still active after delete: 0
+== part 2 deep Erase run 1: remember median 4.726208ms; delete source with 10000 dependants: 28.414458ms, removed 10000
+   memories still active after delete: 0
+== part 2 deep Erase run 2: remember median 4.726375ms; delete source with 10000 dependants: 24.187375ms, removed 10000
+   memories still active after delete: 0
+== part 2 deep Erase run 3: remember median 4.565709ms; delete source with 10000 dependants: 27.480583ms, removed 10000
+   memories still active after delete: 0

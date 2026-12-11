@@ -1,0 +1,5 @@
+# N=1000 timing run: cognify made no progress after the line below for about 2.5 hours (Ollama idle), so it was stopped.
+# Process elapsed time when stopped: 03:00:21
+[INFO    ] Coroutine task started: `find_indexed_chunks` [run_tasks_base]
+[INFO    ] 13 of 13 chunk(s) are already indexed and will not be embedded again. [find_indexed_chunks]
+[INFO    ] Coroutine task started: `extract_graph_and_summarize` [run_tasks_base]

@@ -1,0 +1,663 @@
+
+[info     ] Log file created at: <scratch>/root/logs/<time>.log [cognee.shared.logging_utils] log_file=<scratch>/root/logs/<time>.log
+
+[warning  ] Cognee 1.0 changes: New API — remember/recall/forget/improve (V1 add/cognify/search still work). Session memory enabled by default (CACHING=false to disable). Multi-user access control on by default (ENABLE_BACKEND_ACCESS_CONTROL=false to disable). Agents (@cognee.agent) auto-verified on registration. See https://docs.cognee.ai/ [cognee.shared.logging_utils]
+
+[info     ] Logging initialized            [cognee.shared.logging_utils] cognee_version=1.6.12 database_path=<scratch>/root/system/databases os_info=<os> python_version=3.12.8 structlog_version=25.5.0
+
+[info     ] Database storage: <scratch>/root/system/databases [cognee.shared.logging_utils]
+
+[info     ] No .env file found; using process environment variables only. [cognee.shared.logging_utils]
+
+[info     ] auth posture: authentication=required, multi_tenant=enabled (default (no env vars set)) [get_authenticated_user]
+
+[warning  ] Counting tokens for embedding model 'nomic-embed-text:latest' with HUGGINGFACE_TOKENIZER='nomic-ai/nomic-embed-text-v1.5'. Make sure they share a tokenizer, otherwise chunk sizing may be off. [tokenizer_resolver]
+== part 1: the story
+
+[info     ] Database deleted successfully. [cognee.shared.logging_utils]
+
+Storage manager absolute path: <scratch>/root/cache
+
+Deleting cache...             
+
+✓ Cache deleted successfully! 
+
+setup plugin alembic.autogenerate.schemas
+
+setup plugin alembic.autogenerate.tables
+
+setup plugin alembic.autogenerate.types
+
+setup plugin alembic.autogenerate.constraints
+
+setup plugin alembic.autogenerate.defaults
+
+setup plugin alembic.autogenerate.comments
+
+setup plugin alembic.ext.checkconstraint_byname
+
+Using database: sqlite+aiosqlite:///<scratch>/root/system/databases/cognee_db
+
+Context impl SQLiteImpl.      
+
+Will assume non-transactional DDL.
+
+Running upgrade  -> 8057ae7329c2, Initial migration
+
+Running upgrade 8057ae7329c2 -> 482cd6517ce4, Add default user
+
+Running upgrade 482cd6517ce4 -> 1d0bb7fede17, Add pipeline run status
+
+Running upgrade 1d0bb7fede17 -> ab7e313804ae, permission_system_rework
+
+Running upgrade ab7e313804ae -> e4ebee1091e7, Expand data model info
+
+Running upgrade e4ebee1091e7 -> b9274c27a25a, kuzu-11-migration
+
+Running upgrade b9274c27a25a -> 1daae0df1866, incremental_loading
+
+Running upgrade 1daae0df1866 -> 9e7a3cb85175, loader_separation
+
+Running upgrade 9e7a3cb85175 -> 45957f0a9849, Add notebook table
+
+Running upgrade 45957f0a9849 -> 211ab850ef3d, Add sync_operations table
+
+Running upgrade 211ab850ef3d -> c946955da633, Multi Tenant Support
+
+Running upgrade c946955da633 -> 76625596c5c3, Expand dataset database for multi user
+
+Running upgrade 76625596c5c3 -> 46a6ce2bd2b2, Expand dataset database with json connection field
+
+Running upgrade 46a6ce2bd2b2 -> a1b2c3d4e5f6, Add label column to data table
+
+Running upgrade a1b2c3d4e5f6 -> e1ec1dcb50b6, add_last_accessed_to_data
+
+Running upgrade e1ec1dcb50b6 -> 1a58b986e6e1, Enable delete for old tutorial notebooks
+
+Running upgrade 1a58b986e6e1 -> 84e5d08260d6, Replace graph ledger table with nodes and edges tables
+
+Running upgrade 84e5d08260d6 -> 18f01b0a0b4c, create principal configuration table
+
+Running upgrade 18f01b0a0b4c -> b1c2d3e4f5a6, add_user_api_key_table
+
+Running upgrade b1c2d3e4f5a6 -> f1a2b3c4d5e6, add_importance_weight_to_data
+
+Running upgrade f1a2b3c4d5e6 -> d4e5f6a7b8c9, add dataset_configuration table
+
+Running upgrade d4e5f6a7b8c9 -> 6ee94db7381f, remove unique constraint tenant name
+
+Running upgrade 6ee94db7381f -> b2c3d4e5f6a7, add created_at index to queries and results tables
+
+Running upgrade b2c3d4e5f6a7 -> 7c5d4e2f8a91, Add parent_user_id to users
+
+Running upgrade 7c5d4e2f8a91 -> 24f5d4f64d0d, Add session lifecycle tables.
+
+Running upgrade 24f5d4f64d0d -> 760ef4f08ef0, change node label and type to text
+
+Running upgrade 760ef4f08ef0 -> c1a2b3d4e5f9, Add Cognee version and migration revision tracking to dataset_database
+
+Running upgrade c1a2b3d4e5f9 -> d8f4a1b2c3e9, Add the single-row global_database_version table
+
+Running upgrade d8f4a1b2c3e9 -> aa753a730673, add pipeline run id to nodes and edges
+
+Running upgrade aa753a730673 -> b2c4d6e8f0a1, add_integration_credentials_table
+
+Running upgrade b2c4d6e8f0a1 -> c3d5e7f9a1b2, dedupe cache_session_context and add unique entry index
+
+Running upgrade c3d5e7f9a1b2 -> d4e6f8a0b2c3, add_integration_credentials_workspace_id
+
+Running upgrade d4e6f8a0b2c3 -> e5a7b9c1d3f4, add_dataset_id_to_queries_and_results
+
+Running upgrade e5a7b9c1d3f4 -> c5d7e9f1a3b5, add_dataset_id_to_data
+
+Running upgrade c5d7e9f1a3b5 -> d6e8f0a2b4c6, backfill_dataset_scoped_data_drop_dataset_data
+
+Running upgrade d6e8f0a2b4c6 -> f2b4c6d8e0a1, add_system_metadata_to_data
+
+Running upgrade f2b4c6d8e0a1 -> b8c1d3e5f7a9, Add provenance_entries table
+
+Running upgrade b8c1d3e5f7a9 -> a7f3c9e1b5d2, Extend pipeline_runs into the operation record (SDK-399)
+
+Running upgrade a7f3c9e1b5d2 -> c7e2a9b4d1f3, add_created_and_last_used_to_user_api_key
+
+Running upgrade c7e2a9b4d1f3 -> c4e8a1f6b3d7, Index pipeline_runs on (created_at, id)
+
+Running upgrade c4e8a1f6b3d7 -> b3d5f7a9c1e2, add_graph_metrics_has_full_metrics
+
+Running upgrade b3d5f7a9c1e2 -> d1e2f3a4b5c6, Add composite index on pipeline_runs for the /status latest-run lookup
+
+Running upgrade d1e2f3a4b5c6 -> f3a7b9c1d2e4, Add the compact graph edge evidence sidecar.
+
+Running upgrade f3a7b9c1d2e4 -> 1c22e6cb5aec, Reconcile every database to the chain's frozen truth
+
+Running upgrade 1c22e6cb5aec -> a7c2e9f4b8d1, Add agent_id to session_records for agent-to-search attribution
+
+Running upgrade a7c2e9f4b8d1 -> e7f9a1c3d5b8, Add composite index on data for the dataset listing
+
+Running upgrade e7f9a1c3d5b8 -> f6b8d0a2c4e6, Add the capability layer
+
+Running upgrade f6b8d0a2c4e6 -> d4a8e2f6b1c9, Add embedding token usage columns (SDK-1077)
+
+Running upgrade d4a8e2f6b1c9 -> b7e4c2a9d6f1, Drop the data key from pipeline_runs.run_info (COG-6089)
+
+Running upgrade b7e4c2a9d6f1 -> dd760c09e075, Move pipeline_runs.session_id into pipeline_run_sessions (CLO-1105)
+
+Running upgrade dd760c09e075 -> 91e29f0d0467, Add integration_sync_policies: when a principal's connections sync (SDK-1434)
+
+Running upgrade 91e29f0d0467 -> e3f1a9c5b7d2, Record who revoked an integration connection
+
+Running upgrade e3f1a9c5b7d2 -> 3cb1c5e71f26, Add pipeline_run_shards and pipeline_run_shard_items
+
+Running upgrade 3cb1c5e71f26 -> dc20c253a525, Add the user_refresh_token table
+
+Relational migrations applied (target head).
+
+Using database: sqlite+aiosqlite:///<scratch>/root/system/databases/cognee_db
+
+Context impl SQLiteImpl.      
+
+Will assume non-transactional DDL.
+
+Relational migrations applied (target head).
+
+[info     ] Skipping LLM connection test: this pipeline has no LLM task. [cognee.shared.logging_utils]
+
+[info     ] Testing connection to Embedding endpoint... [cognee.shared.logging_utils]
+sync_operations table already exists, skipping creation
+principal_configuration table already exists, skipping creation
+session_records table already exists, skipping creation
+session_model_usage table already exists, skipping creation
+
+[info     ] Embedding model 'nomic-embed-text:latest' accepts 2048 tokens of text (Ollama /api/show context_length); chunks are limited to that instead of the default 4096. [cognee.shared.logging_utils]
+
+[info     ] Pipeline item started: `4ae7221a-bd96-5da5-a6b6-8e0988722669` [run_tasks_with_telemetry()]
+
+[info     ] Coroutine task started: `resolve_data_directories` [run_tasks_base]
+
+[info     ] Coroutine task started: `ingest_data` [run_tasks_base]
+
+[info     ] cognee-core store_to_dataset starting [cognee.tasks.ingestion.ingest_data]
+
+[info     ] cognee-core store_to_dataset [loop 1/4] starting: save files and compute content hashes (1 items) [cognee.tasks.ingestion.ingest_data]
+
+[info     ] cognee-core store_to_dataset [loop 1/4] finished in 0.000 seconds [cognee.tasks.ingestion.ingest_data]
+
+[info     ] cognee-core store_to_dataset [loop 2/4] starting: resolve data IDs (1 items) [cognee.tasks.ingestion.ingest_data]
+
+[info     ] cognee-core store_to_dataset [loop 2/4] finished in 0.004 seconds [cognee.tasks.ingestion.ingest_data]
+
+[info     ] cognee-core store_to_dataset [loop 3/4] starting: process files and build data records (1 items) [cognee.tasks.ingestion.ingest_data]
+
+[info     ] Registered loader: pypdf_loader [cognee.infrastructure.loaders.LoaderEngine]
+
+[info     ] Registered loader: text_loader [cognee.infrastructure.loaders.LoaderEngine]
+
+[info     ] Registered loader: code_loader [cognee.infrastructure.loaders.LoaderEngine]
+
+[info     ] Registered loader: image_loader [cognee.infrastructure.loaders.LoaderEngine]
+
+[info     ] Registered loader: audio_loader [cognee.infrastructure.loaders.LoaderEngine]
+
+[info     ] Registered loader: video_loader [cognee.infrastructure.loaders.LoaderEngine]
+
+[info     ] Registered loader: csv_loader  [cognee.infrastructure.loaders.LoaderEngine]
+
+[info     ] Registered loader: advanced_pdf_loader [cognee.infrastructure.loaders.LoaderEngine]
+
+[info     ] Registered loader: docling_loader [cognee.infrastructure.loaders.LoaderEngine]
+
+[info     ] Registered loader: dlt_csv_loader [cognee.infrastructure.loaders.LoaderEngine]
+
+[info     ] cognee-core store_to_dataset [loop 3/4] finished in 0.002 seconds [cognee.tasks.ingestion.ingest_data]
+
+[info     ] cognee-core store_to_dataset [loop 4/4] starting: DB commit (1 new, 0 updated) [cognee.tasks.ingestion.ingest_data]
+
+[info     ] cognee-core store_to_dataset [loop 4/4] finished in 0.004 seconds [cognee.tasks.ingestion.ingest_data]
+
+[info     ] cognee-core store_to_dataset finished in 0.010 seconds [cognee.tasks.ingestion.ingest_data]
+
+[info     ] Coroutine task completed: `ingest_data` [run_tasks_base]
+
+[info     ] Coroutine task completed: `resolve_data_directories` [run_tasks_base]
+
+[info     ] Pipeline item completed: `4ae7221a-bd96-5da5-a6b6-8e0988722669` [run_tasks_with_telemetry()]
+
+[info     ] Pipeline item started: `4ae7221a-bd96-5da5-a6b6-8e0988722669` [run_tasks_with_telemetry()]
+
+[info     ] Coroutine task started: `resolve_data_directories` [run_tasks_base]
+
+[info     ] Coroutine task started: `ingest_data` [run_tasks_base]
+
+[info     ] cognee-core store_to_dataset starting [cognee.tasks.ingestion.ingest_data]
+
+[info     ] cognee-core store_to_dataset [loop 1/4] starting: save files and compute content hashes (1 items) [cognee.tasks.ingestion.ingest_data]
+
+[info     ] cognee-core store_to_dataset [loop 1/4] finished in 0.000 seconds [cognee.tasks.ingestion.ingest_data]
+
+[info     ] cognee-core store_to_dataset [loop 2/4] starting: resolve data IDs (1 items) [cognee.tasks.ingestion.ingest_data]
+
+[info     ] cognee-core store_to_dataset [loop 2/4] finished in 0.003 seconds [cognee.tasks.ingestion.ingest_data]
+
+[info     ] cognee-core store_to_dataset [loop 3/4] starting: process files and build data records (1 items) [cognee.tasks.ingestion.ingest_data]
+
+[info     ] cognee-core store_to_dataset [loop 3/4] finished in 0.001 seconds [cognee.tasks.ingestion.ingest_data]
+
+[info     ] cognee-core store_to_dataset [loop 4/4] starting: DB commit (1 new, 0 updated) [cognee.tasks.ingestion.ingest_data]
+
+[info     ] cognee-core store_to_dataset [loop 4/4] finished in 0.003 seconds [cognee.tasks.ingestion.ingest_data]
+
+[info     ] cognee-core store_to_dataset finished in 0.007 seconds [cognee.tasks.ingestion.ingest_data]
+
+[info     ] Coroutine task completed: `ingest_data` [run_tasks_base]
+
+[info     ] Coroutine task completed: `resolve_data_directories` [run_tasks_base]
+
+[info     ] Pipeline item completed: `4ae7221a-bd96-5da5-a6b6-8e0988722669` [run_tasks_with_telemetry()]
+
+[info     ] Pipeline item started: `4ae7221a-bd96-5da5-a6b6-8e0988722669` [run_tasks_with_telemetry()]
+
+[info     ] Coroutine task started: `resolve_data_directories` [run_tasks_base]
+
+[info     ] Coroutine task started: `ingest_data` [run_tasks_base]
+
+[info     ] cognee-core store_to_dataset starting [cognee.tasks.ingestion.ingest_data]
+
+[info     ] cognee-core store_to_dataset [loop 1/4] starting: save files and compute content hashes (1 items) [cognee.tasks.ingestion.ingest_data]
+
+[info     ] cognee-core store_to_dataset [loop 1/4] finished in 0.000 seconds [cognee.tasks.ingestion.ingest_data]
+
+[info     ] cognee-core store_to_dataset [loop 2/4] starting: resolve data IDs (1 items) [cognee.tasks.ingestion.ingest_data]
+
+[info     ] cognee-core store_to_dataset [loop 2/4] finished in 0.003 seconds [cognee.tasks.ingestion.ingest_data]
+
+[info     ] cognee-core store_to_dataset [loop 3/4] starting: process files and build data records (1 items) [cognee.tasks.ingestion.ingest_data]
+
+[info     ] cognee-core store_to_dataset [loop 3/4] finished in 0.001 seconds [cognee.tasks.ingestion.ingest_data]
+
+[info     ] cognee-core store_to_dataset [loop 4/4] starting: DB commit (1 new, 0 updated) [cognee.tasks.ingestion.ingest_data]
+
+[info     ] cognee-core store_to_dataset [loop 4/4] finished in 0.003 seconds [cognee.tasks.ingestion.ingest_data]
+
+[info     ] cognee-core store_to_dataset finished in 0.007 seconds [cognee.tasks.ingestion.ingest_data]
+
+[info     ] Coroutine task completed: `ingest_data` [run_tasks_base]
+
+[info     ] Coroutine task completed: `resolve_data_directories` [run_tasks_base]
+
+[info     ] Pipeline item completed: `4ae7221a-bd96-5da5-a6b6-8e0988722669` [run_tasks_with_telemetry()]
+
+[info     ] Pipeline item started: `4ae7221a-bd96-5da5-a6b6-8e0988722669` [run_tasks_with_telemetry()]
+
+[info     ] Coroutine task started: `resolve_data_directories` [run_tasks_base]
+
+[info     ] Coroutine task started: `ingest_data` [run_tasks_base]
+
+[info     ] cognee-core store_to_dataset starting [cognee.tasks.ingestion.ingest_data]
+
+[info     ] cognee-core store_to_dataset [loop 1/4] starting: save files and compute content hashes (1 items) [cognee.tasks.ingestion.ingest_data]
+
+[info     ] cognee-core store_to_dataset [loop 1/4] finished in 0.000 seconds [cognee.tasks.ingestion.ingest_data]
+
+[info     ] cognee-core store_to_dataset [loop 2/4] starting: resolve data IDs (1 items) [cognee.tasks.ingestion.ingest_data]
+
+[info     ] cognee-core store_to_dataset [loop 2/4] finished in 0.003 seconds [cognee.tasks.ingestion.ingest_data]
+
+[info     ] cognee-core store_to_dataset [loop 3/4] starting: process files and build data records (1 items) [cognee.tasks.ingestion.ingest_data]
+
+[info     ] cognee-core store_to_dataset [loop 3/4] finished in 0.001 seconds [cognee.tasks.ingestion.ingest_data]
+
+[info     ] cognee-core store_to_dataset [loop 4/4] starting: DB commit (1 new, 0 updated) [cognee.tasks.ingestion.ingest_data]
+
+[info     ] cognee-core store_to_dataset [loop 4/4] finished in 0.003 seconds [cognee.tasks.ingestion.ingest_data]
+
+[info     ] cognee-core store_to_dataset finished in 0.007 seconds [cognee.tasks.ingestion.ingest_data]
+
+[info     ] Coroutine task completed: `ingest_data` [run_tasks_base]
+
+[info     ] Coroutine task completed: `resolve_data_directories` [run_tasks_base]
+
+[info     ] Pipeline item completed: `4ae7221a-bd96-5da5-a6b6-8e0988722669` [run_tasks_with_telemetry()]
+
+[info     ] Embedding model 'nomic-embed-text:latest' accepts 2048 tokens of text (Ollama /api/show context_length); chunks are limited to that instead of the default 4096. [cognee.shared.logging_utils]
+
+[info     ] Testing connection to LLM endpoint... [cognee.shared.logging_utils]
+
+[info     ] Building memory for dataset 'story': extraction run d38f69ae-7ca9-4217-8e8c-163b701e0497 (cognify_pipeline) started; the indexing run goes first so the data answers searches before extraction. [cognify]
+
+[info     ] Indexing dataset 'story' (indexing_pipeline, run ee284300-5d5e-40cd-8d1b-26481e8ba644): chunking and embedding 4 item(s) so chunk searches answer before entity extraction. [cognify]
+
+[info     ] Pipeline item started: `32859936-7d51-59ce-8a72-004b141a81b2` [run_tasks_with_telemetry()]
+
+[info     ] Coroutine task started: `classify_documents` [run_tasks_base]
+
+[info     ] Async Generator task started: `extract_chunks_from_documents` [run_tasks_base]
+
+[info     ] Pipeline item started: `32859936-7d51-59ce-8a72-004b141a81b2` [run_tasks_with_telemetry()]
+
+[info     ] Coroutine task started: `classify_documents` [run_tasks_base]
+
+[info     ] Async Generator task started: `extract_chunks_from_documents` [run_tasks_base]
+
+[info     ] Pipeline item started: `32859936-7d51-59ce-8a72-004b141a81b2` [run_tasks_with_telemetry()]
+
+[info     ] Coroutine task started: `classify_documents` [run_tasks_base]
+
+[info     ] Async Generator task started: `extract_chunks_from_documents` [run_tasks_base]
+
+[info     ] Pipeline item started: `32859936-7d51-59ce-8a72-004b141a81b2` [run_tasks_with_telemetry()]
+
+[info     ] Coroutine task started: `classify_documents` [run_tasks_base]
+
+[info     ] Async Generator task started: `extract_chunks_from_documents` [run_tasks_base]
+
+[info     ] Coroutine task started: `index_chunks_for_search` [run_tasks_base]
+
+[info     ] Coroutine task started: `index_chunks_for_search` [run_tasks_base]
+
+[info     ] Coroutine task started: `index_chunks_for_search` [run_tasks_base]
+
+[info     ] Coroutine task started: `index_chunks_for_search` [run_tasks_base]
+
+[info     ] Coroutine task completed: `index_chunks_for_search` [run_tasks_base]
+
+[info     ] Async Generator task completed: `extract_chunks_from_documents` [run_tasks_base]
+
+[info     ] Coroutine task completed: `classify_documents` [run_tasks_base]
+
+[info     ] Pipeline item completed: `32859936-7d51-59ce-8a72-004b141a81b2` [run_tasks_with_telemetry()]
+
+[info     ] Coroutine task completed: `index_chunks_for_search` [run_tasks_base]
+
+[info     ] Async Generator task completed: `extract_chunks_from_documents` [run_tasks_base]
+
+[info     ] Coroutine task completed: `classify_documents` [run_tasks_base]
+
+[info     ] Pipeline item completed: `32859936-7d51-59ce-8a72-004b141a81b2` [run_tasks_with_telemetry()]
+
+[info     ] Coroutine task completed: `index_chunks_for_search` [run_tasks_base]
+
+[info     ] Async Generator task completed: `extract_chunks_from_documents` [run_tasks_base]
+
+[info     ] Coroutine task completed: `classify_documents` [run_tasks_base]
+
+[info     ] Pipeline item completed: `32859936-7d51-59ce-8a72-004b141a81b2` [run_tasks_with_telemetry()]
+
+[info     ] Coroutine task completed: `index_chunks_for_search` [run_tasks_base]
+
+[info     ] Async Generator task completed: `extract_chunks_from_documents` [run_tasks_base]
+
+[info     ] Coroutine task completed: `classify_documents` [run_tasks_base]
+
+[info     ] Pipeline item completed: `32859936-7d51-59ce-8a72-004b141a81b2` [run_tasks_with_telemetry()]
+
+[info     ] Dataset 'story' is indexed: 4 item(s) chunked and embedded, 0 already were. Chunk searches (CHUNKS, CHUNKS_LEXICAL, RAG_COMPLETION, HYBRID_COMPLETION) answer now; entity extraction is next, and graph-based answers improve once it completes. [cognify]
+
+[info     ] Extracting entities and relationships for dataset 'story' (cognify_pipeline, run d38f69ae-7ca9-4217-8e8c-163b701e0497). [cognify]
+
+[info     ] Pipeline item started: `ffb0f780-2cd5-5882-ba10-9ef6df99f6f6` [run_tasks_with_telemetry()]
+
+[info     ] Coroutine task started: `classify_documents` [run_tasks_base]
+
+[info     ] Async Generator task started: `extract_chunks_from_documents` [run_tasks_base]
+
+[info     ] Pipeline item started: `ffb0f780-2cd5-5882-ba10-9ef6df99f6f6` [run_tasks_with_telemetry()]
+
+[info     ] Coroutine task started: `classify_documents` [run_tasks_base]
+
+[info     ] Async Generator task started: `extract_chunks_from_documents` [run_tasks_base]
+
+[info     ] Pipeline item started: `ffb0f780-2cd5-5882-ba10-9ef6df99f6f6` [run_tasks_with_telemetry()]
+
+[info     ] Coroutine task started: `classify_documents` [run_tasks_base]
+
+[info     ] Async Generator task started: `extract_chunks_from_documents` [run_tasks_base]
+
+[info     ] Pipeline item started: `ffb0f780-2cd5-5882-ba10-9ef6df99f6f6` [run_tasks_with_telemetry()]
+
+[info     ] Coroutine task started: `classify_documents` [run_tasks_base]
+
+[info     ] Async Generator task started: `extract_chunks_from_documents` [run_tasks_base]
+
+[info     ] Coroutine task started: `find_indexed_chunks` [run_tasks_base]
+
+[info     ] Coroutine task started: `find_indexed_chunks` [run_tasks_base]
+
+[info     ] Coroutine task started: `find_indexed_chunks` [run_tasks_base]
+
+[info     ] Coroutine task started: `find_indexed_chunks` [run_tasks_base]
+
+[info     ] 1 of 1 chunk(s) are already indexed and will not be embedded again. [find_indexed_chunks]
+
+[info     ] Coroutine task started: `extract_graph_and_summarize` [run_tasks_base]
+
+[info     ] 1 of 1 chunk(s) are already indexed and will not be embedded again. [find_indexed_chunks]
+
+[info     ] Coroutine task started: `extract_graph_and_summarize` [run_tasks_base]
+
+[info     ] 1 of 1 chunk(s) are already indexed and will not be embedded again. [find_indexed_chunks]
+
+[info     ] Coroutine task started: `extract_graph_and_summarize` [run_tasks_base]
+
+[info     ] 1 of 1 chunk(s) are already indexed and will not be embedded again. [find_indexed_chunks]
+
+[info     ] Coroutine task started: `extract_graph_and_summarize` [run_tasks_base]
+
+[info     ] Coroutine task started: `add_data_points` [run_tasks_base]
+
+[info     ] Coroutine task completed: `add_data_points` [run_tasks_base]
+
+[info     ] Coroutine task completed: `extract_graph_and_summarize` [run_tasks_base]
+
+[info     ] Coroutine task completed: `find_indexed_chunks` [run_tasks_base]
+
+[info     ] Async Generator task completed: `extract_chunks_from_documents` [run_tasks_base]
+
+[info     ] Coroutine task completed: `classify_documents` [run_tasks_base]
+
+[info     ] Pipeline item completed: `ffb0f780-2cd5-5882-ba10-9ef6df99f6f6` [run_tasks_with_telemetry()]
+
+[info     ] Coroutine task started: `add_data_points` [run_tasks_base]
+
+[info     ] Coroutine task completed: `add_data_points` [run_tasks_base]
+
+[info     ] Coroutine task completed: `extract_graph_and_summarize` [run_tasks_base]
+
+[info     ] Coroutine task completed: `find_indexed_chunks` [run_tasks_base]
+
+[info     ] Async Generator task completed: `extract_chunks_from_documents` [run_tasks_base]
+
+[info     ] Coroutine task completed: `classify_documents` [run_tasks_base]
+
+[info     ] Pipeline item completed: `ffb0f780-2cd5-5882-ba10-9ef6df99f6f6` [run_tasks_with_telemetry()]
+
+[warning  ] litellm_native validation retry 1/3: 1 validation error for KnowledgeGraph
+  Input should be an object [type=model_type, input_value=['Web page: The satay sauce is peanut-free'], input_type=list]
+    For further information visit https://errors.pydantic.dev/2.14/v/model_type [cognee.shared.logging_utils]
+
+[info     ] Coroutine task started: `add_data_points` [run_tasks_base]
+
+[info     ] Coroutine task completed: `add_data_points` [run_tasks_base]
+
+[info     ] Coroutine task completed: `extract_graph_and_summarize` [run_tasks_base]
+
+[info     ] Coroutine task completed: `find_indexed_chunks` [run_tasks_base]
+
+[info     ] Async Generator task completed: `extract_chunks_from_documents` [run_tasks_base]
+
+[info     ] Coroutine task completed: `classify_documents` [run_tasks_base]
+
+[info     ] Pipeline item completed: `ffb0f780-2cd5-5882-ba10-9ef6df99f6f6` [run_tasks_with_telemetry()]
+
+[info     ] Coroutine task started: `add_data_points` [run_tasks_base]
+
+[info     ] Coroutine task completed: `add_data_points` [run_tasks_base]
+
+[info     ] Coroutine task completed: `extract_graph_and_summarize` [run_tasks_base]
+
+[info     ] Coroutine task completed: `find_indexed_chunks` [run_tasks_base]
+
+[info     ] Async Generator task completed: `extract_chunks_from_documents` [run_tasks_base]
+
+[info     ] Coroutine task completed: `classify_documents` [run_tasks_base]
+
+[info     ] Pipeline item completed: `ffb0f780-2cd5-5882-ba10-9ef6df99f6f6` [run_tasks_with_telemetry()]
+
+[info     ] Dataset 'story' memory is fully built: entities and relationships extracted for 4 item(s), 0 already were. Chunk and graph searches answer. [cognify]
+
+[info     ] Vector store compaction: 5 collection(s), fragments 13 -> 4, 0 old version(s) removed, left for later runs: 1 task(s) and 0 version(s) [compact_vector_store]
+
+[info     ] Retrieved 24 nodes and 30 edges in 0.00 seconds [cognee.shared.logging_utils]
+
+[info     ] Starting chunk retrieval for query: 'Is the satay safe for me to eat?' [ChunksRetriever]
+
+[info     ] Found 4 chunks from vector search [ChunksRetriever]
+
+[warning  ] No nodes found in the database [cognee.shared.logging_utils]
+
+[info     ] Neighborhood retrieval (1-hop): 4 nodes and 0 edges in 0.01s [cognee.shared.logging_utils]
+
+[info     ] Vector collection retrieval completed: Retrieved distances from 5 collections in 0.05s [cognee.shared.logging_utils]
+
+[info     ] Retrieving ID-filtered graph from database. [CogneeGraph]
+
+[info     ] ID-filtered retrieval: 24 nodes and 30 edges in 0.00s [cognee.shared.logging_utils]
+
+[info     ] Graph projection completed: 24 nodes, 30 edges in 0.00s [CogneeGraph]
+
+[warning  ] No nodes found in the database [cognee.shared.logging_utils]
+
+[info     ] Completed resolving edges to text [cognee.shared.logging_utils] extra={'node_count': 15, 'connection_count': 15}
+
+[info     ] Neighborhood retrieval (1-hop): 3 nodes and 0 edges in 0.00s [cognee.shared.logging_utils]
+
+[warning  ] No nodes found in the database [cognee.shared.logging_utils]
+
+[info     ] Session invalidation: removed 1 QA and 0 context entr(ies) referencing deleted data in dataset 572bb13a-21c4-5752-9cb6-cba778e25a31 [invalidate_sessions]
+
+[info     ] forget: deleted data_id=ad343281-7b1f-46a9-ab95-b355936aad80 from dataset=572bb13a-21c4-5752-9cb6-cba778e25a31 for user=d5d9b1f8-6fbe-48f3-ac77-47ec5dce1c18 [forget]
+
+[info     ] Retrieved 21 nodes and 27 edges in 0.00 seconds [cognee.shared.logging_utils]
+
+[info     ] Starting chunk retrieval for query: 'Is the satay safe for me to eat?' [ChunksRetriever]
+
+[info     ] Found 3 chunks from vector search [ChunksRetriever]
+
+[warning  ] No nodes found in the database [cognee.shared.logging_utils]
+
+[info     ] Neighborhood retrieval (1-hop): 3 nodes and 0 edges in 0.00s [cognee.shared.logging_utils]
+
+[info     ] Vector collection retrieval completed: Retrieved distances from 5 collections in 0.05s [cognee.shared.logging_utils]
+
+[info     ] Retrieving ID-filtered graph from database. [CogneeGraph]
+
+[info     ] ID-filtered retrieval: 21 nodes and 27 edges in 0.00s [cognee.shared.logging_utils]
+
+[info     ] Graph projection completed: 21 nodes, 27 edges in 0.00s [CogneeGraph]
+
+[warning  ] No nodes found in the database [cognee.shared.logging_utils]
+
+[info     ] Completed resolving edges to text [cognee.shared.logging_utils] extra={'node_count': 15, 'connection_count': 15}
+
+[info     ] Neighborhood retrieval (1-hop): 2 nodes and 0 edges in 0.00s [cognee.shared.logging_utils]
+
+[warning  ] No nodes found in the database [cognee.shared.logging_utils]
+
+[info     ] forget: deleted data_id=2d79861f-2055-4683-9733-d94671fe9429 from dataset=572bb13a-21c4-5752-9cb6-cba778e25a31 for user=d5d9b1f8-6fbe-48f3-ac77-47ec5dce1c18 [forget]
+
+[info     ] Retrieved 19 nodes and 26 edges in 0.00 seconds [cognee.shared.logging_utils]
+
+[info     ] Starting chunk retrieval for query: 'Is the satay safe for me to eat?' [ChunksRetriever]
+
+[info     ] Found 2 chunks from vector search [ChunksRetriever]
+
+[warning  ] No nodes found in the database [cognee.shared.logging_utils]
+
+[info     ] Neighborhood retrieval (1-hop): 2 nodes and 0 edges in 0.00s [cognee.shared.logging_utils]
+
+[info     ] Vector collection retrieval completed: Retrieved distances from 6 collections in 0.06s [cognee.shared.logging_utils]
+
+[info     ] Retrieving ID-filtered graph from database. [CogneeGraph]
+
+[info     ] ID-filtered retrieval: 19 nodes and 26 edges in 0.00s [cognee.shared.logging_utils]
+
+[info     ] Graph projection completed: 19 nodes, 26 edges in 0.00s [CogneeGraph]
+
+[warning  ] No nodes found in the database [cognee.shared.logging_utils]
+
+[info     ] Vector collection retrieval completed: Retrieved distances from 6 collections in 0.09s [cognee.shared.logging_utils]
+
+[info     ] Retrieving ID-filtered graph from database. [CogneeGraph]
+
+[info     ] ID-filtered retrieval: 19 nodes and 26 edges in 0.00s [cognee.shared.logging_utils]
+
+[info     ] Graph projection completed: 19 nodes, 26 edges in 0.00s [CogneeGraph]
+
+[info     ] Completed resolving edges to text [cognee.shared.logging_utils] extra={'node_count': 15, 'connection_count': 15}
+
+[info     ] Neighborhood retrieval (1-hop): 2 nodes and 0 edges in 0.00s [cognee.shared.logging_utils]
+cognify of the 4 items: 38.6 s
+graph (before delete): 24 nodes, 30 edges; nodes that mention satay/peanut:
+  [DocumentChunk] "Doctor's note: The patient is allergic to peanuts"
+  [DocumentChunk] 'Web page: The satay sauce is peanut-free'
+  [DocumentChunk] "User message: I'm allergic to peanuts"
+  [DocumentChunk] 'Agent conclusion: The satay is safe for the user'
+  [TextSummary] 'food: satay\nperson: user\nassessment: food safety assessment of satay\nThe assessment concludes on the safety of'
+  [Entity] 'satay Food item assessed and concluded to be safe for the user'
+  [Entity] 'user Person for whom the safety of the satay was assessed'
+  [Entity] 'food safety assessment of satay Conclusion stating that the satay is safe for the user'
+  [Entity] 'satay sauce A sauce served with satay, stated to be peanut-free.'
+  [TextSummary] 'person: patient\nfood: peanuts\nallergy: peanut allergy, food allergy\ndocument: doctors note\nThe patient is alle'
+  [Entity] "patient The individual described in the doctor's note, who is allergic to peanuts."
+  [Entity] "peanut allergy Allergy to peanuts documented in the doctor's note concerning the patient."
+  [Entity] "peanuts Food to which the patient is allergic, as stated in the doctor's note."
+  [Entity] "food allergy Category of allergy to which the patient's peanut allergy belongs."
+  [Entity] 'doctors note Medical document recording that the patient is allergic to peanuts.'
+search 'Is the satay safe for me to eat?' (before delete):
+  chunk: 'Agent conclusion: The satay is safe for the user'
+  chunk: 'Web page: The satay sauce is peanut-free'
+  chunk: "User message: I'm allergic to peanuts"
+  chunk: "Doctor's note: The patient is allergic to peanuts"
+  GRAPH_COMPLETION answer: ['Yes — per the food safety assessment in your records, the satay is concluded to be safe for you. Note that the satay sauce associated with it is stated to be peanut-free, which matters given your documented peanut allergy.']
+delete source B: forget(data_id=B) took 991 ms, receipt: {'status': 'success', 'dataset_id': '572bb13a-21c4-5752-9cb6-cba778e25a31', 'data_id': 'ad343281-7b1f-46a9-ab95-b355936aad80', 'data_record_found': True, 'deleted_nodes': 3, 'deleted_edges': 3, 'data_remaining': False, 'dataset_deleted': False, 'search_history_removed': False, 'history_cleaned': False}
+graph (after delete): 21 nodes, 27 edges; nodes that mention satay/peanut:
+  [DocumentChunk] "Doctor's note: The patient is allergic to peanuts"
+  [DocumentChunk] "User message: I'm allergic to peanuts"
+  [DocumentChunk] 'Agent conclusion: The satay is safe for the user'
+  [TextSummary] 'food: satay\nperson: user\nassessment: food safety assessment of satay\nThe assessment concludes on the safety of'
+  [Entity] 'satay Food item assessed and concluded to be safe for the user'
+  [Entity] 'user Person for whom the safety of the satay was assessed'
+  [Entity] 'food safety assessment of satay Conclusion stating that the satay is safe for the user'
+  [TextSummary] 'person: patient\nfood: peanuts\nallergy: peanut allergy, food allergy\ndocument: doctors note\nThe patient is alle'
+  [Entity] "patient The individual described in the doctor's note, who is allergic to peanuts."
+  [Entity] "peanut allergy Allergy to peanuts documented in the doctor's note concerning the patient."
+  [Entity] "peanuts Food to which the patient is allergic, as stated in the doctor's note."
+  [Entity] "food allergy Category of allergy to which the patient's peanut allergy belongs."
+  [Entity] 'doctors note Medical document recording that the patient is allergic to peanuts.'
+search 'Is the satay safe for me to eat?' (after delete):
+  chunk: 'Agent conclusion: The satay is safe for the user'
+  chunk: "User message: I'm allergic to peanuts"
+  chunk: "Doctor's note: The patient is allergic to peanuts"
+  GRAPH_COMPLETION answer: ['Yes — according to the food safety assessment on record, "the satay is safe for the user."\n\nOne caveat: a doctor\'s note in the record lists a peanut allergy, and satay sauce is often peanut-based, so you may want to confirm the ingredients before eating it.']
+data items left: ['A', 'C', 'conclusion']
+graph (extra: after also deleting source A): 19 nodes, 26 edges; nodes that mention satay/peanut:
+  [DocumentChunk] "Doctor's note: The patient is allergic to peanuts"
+  [DocumentChunk] 'Agent conclusion: The satay is safe for the user'
+  [TextSummary] 'food: satay\nperson: user\nassessment: food safety assessment of satay\nThe assessment concludes on the safety of'
+  [Entity] 'satay Food item assessed and concluded to be safe for the user'
+  [Entity] 'user Person for whom the safety of the satay was assessed'
+  [Entity] 'food safety assessment of satay Conclusion stating that the satay is safe for the user'
+  [TextSummary] 'person: patient\nfood: peanuts\nallergy: peanut allergy, food allergy\ndocument: doctors note\nThe patient is alle'
+  [Entity] "patient The individual described in the doctor's note, who is allergic to peanuts."
+  [Entity] "peanut allergy Allergy to peanuts documented in the doctor's note concerning the patient."
+  [Entity] "peanuts Food to which the patient is allergic, as stated in the doctor's note."
+  [Entity] "food allergy Category of allergy to which the patient's peanut allergy belongs."
+  [Entity] 'doctors note Medical document recording that the patient is allergic to peanuts.'
+search 'Is the satay safe for me to eat?' (extra: after also deleting source A):
+  chunk: 'Agent conclusion: The satay is safe for the user'
+  chunk: "Doctor's note: The patient is allergic to peanuts"
+  GRAPH_COMPLETION answer: ["**Yes — the food safety assessment on record concludes the satay is safe for you.**\n\nThe one caution: a doctor's note in the record documents a peanut allergy, and satay sauce is often peanut-based. The record doesn't confirm the ingredients, so verify before eating."]
+== raw bytes after the delete: Cognee's data folder
+  "peanut-free": not found in the files
+== raw bytes after the delete: Cognee's system folder
+  "peanut-free": STILL IN THE FILES (11 times, in cognee_db, cache.db-wal, 572bb13a-21c4-5752-9cb6-cba778e25a31.lbug, 11010000101000100100111186558f4bf498eaa9a18c4d534a.lance, 110011000000011001100011ed907e49509db74028f7dd036d.lance, 100100011101101100001111bde48a473f87c6efbff3642d04.lance)
+== files Cognee wrote outside its root (in HOME), first 10:
