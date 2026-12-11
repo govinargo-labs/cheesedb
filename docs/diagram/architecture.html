@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <title>CheeseDB architecture</title>
 <!--
-  Source of docs/architecture.png. The logo, ../assets/mark.svg, lives in
-  the website's repository: render from a copy of this file with that
-  file next to it (assets/ beside diagram/), or the logo is missing.
+  Source of docs/architecture.png. The logo, ../assets/cheesedb-logo.png,
+  lives in the website's repository: render from a copy of this file with
+  that file next to it (assets/ beside diagram/), or the logo is missing.
   Edit this file, then render it:
     "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless=new \
       --window-size=2000,1690 --force-device-scale-factor=1.8 --hide-scrollbars \
@@ -32,10 +32,8 @@ body{width:2000px;height:1690px;overflow:hidden;font-family:var(--font);color:va
 .mono{font-family:var(--mono)}
 /* header */
 header{position:absolute;left:58px;top:30px;right:66px;height:96px;display:flex;align-items:center;gap:30px}
-.logo{display:flex;align-items:center;gap:18px}
-.logo img{width:86px;height:86px}
-.word{font-weight:800;font-size:66px;letter-spacing:-.03em}
-.word b{color:var(--cheddar)}
+.logo{display:flex;align-items:center}
+.logo img{height:92px;width:auto}
 .sep{width:2px;height:68px;background:#D9D4C4}
 .tag h1{font-size:29px;font-weight:800;letter-spacing:-.01em}
 .tag p{font-size:21px;color:var(--muted);margin-top:2px}
@@ -140,15 +138,16 @@ tr.dead td{color:#9AA2B4;background:#F7F8FA}
 .ixfiles span{font-family:var(--mono);font-size:15px;font-weight:600;padding:5px 12px;border-radius:10px;background:#fff;border:1.5px solid var(--violet-line)}
 footer{position:absolute;left:0;right:0;bottom:0;height:78px;background:#121A2E;display:flex;align-items:center;padding:0 54px;gap:16px}
 footer::before{content:"";position:absolute;left:0;top:-8px;width:52%;height:8px;background:linear-gradient(90deg,var(--cheddar),#FFD36B)}
-footer img{width:44px;height:44px}
-footer .w{font-weight:800;font-size:32px;color:#fff;letter-spacing:-.02em} footer .w b{color:var(--cheddar)}
+/* The logo's navy needs a light ground on the dark footer. */
+footer .badge{display:flex;background:#F8F7F3;border-radius:12px;padding:6px 14px}
+footer img{height:40px;width:auto}
 footer .m{margin-left:auto;color:#fff;font-weight:800;letter-spacing:.24em;font-size:20px}
 </style>
 </head>
 <body>
 
 <header>
-  <div class="logo"><img src="../assets/mark.svg" alt=""><div class="word">Cheese<b>DB</b></div></div>
+  <div class="logo"><img src="../assets/cheesedb-logo.png" alt="CheeseDB"></div>
   <div class="sep"></div>
   <div class="tag"><h1>Memory that follows its sources:</h1><p>recall a source and what depended on it goes too; find what is left by meaning</p></div>
   <div class="how"><span>⚡</span>How it works</div>
@@ -327,6 +326,6 @@ footer .m{margin-left:auto;color:#fff;font-weight:800;letter-spacing:.24em;font-
   <text class="al" x="1496" y="1110" fill="#12866A">append + fsync: <tspan font-weight="500" fill="#5B6478">group commit, one fsync per batch</tspan></text>
 </svg>
 
-<footer><img src="../assets/mark.svg" alt=""><div class="w">Cheese<b>DB</b></div><div class="m">STORE • RECALL • SEARCH • VERIFY</div></footer>
+<footer><span class="badge"><img src="../assets/cheesedb-logo.png" alt="CheeseDB"></span><div class="m">STORE • RECALL • SEARCH • VERIFY</div></footer>
 </body>
 </html>
