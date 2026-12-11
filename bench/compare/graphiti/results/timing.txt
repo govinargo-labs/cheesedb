@@ -1,0 +1,6 @@
+PART 2: HOW LONG DOES DELETING A BIG SOURCE TAKE?
+------------------------------------------------------------
+  Run 1: deleting a source with 10,000 facts took 40.1 s   (facts left: 0; writing them took 19 s)
+  Run 2: deleting a source with 10,000 facts took 37.4 s   (facts left: 0; writing them took 17 s)
+  Run 3: deleting a source with 10,000 facts took 36.2 s   (facts left: 0; writing them took 17 s)
+  Middle of 3 runs: 37.4 s

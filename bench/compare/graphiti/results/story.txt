@@ -1,0 +1,37 @@
+Starting Neo4j...
+GRAPHITI   Neo4j · chat model Qwen4-35B-A3B-MLX-4bit · ▶ real call  ◀ what it returned
+
+1  Add three sources, then the agent's conclusion (built on A and B)
+   ▶ add_episode("I'm allergic to peanuts")   ◀ learned "The user is allergic to peanuts."   (A)
+   ▶ add_episode("The satay sauce is peanut-free")
+     ◀ learned "The satay sauce is peanut-free, so it does not contain peanuts."   (B)
+   ▶ add_episode("The patient is allergic to peanuts")   ◀ learned no fact   (C)
+   ▶ add_episode("The satay is safe for the user")
+     ◀ learned "The satay is safe for the user, who is allergic to peanuts."   (conclusion)
+   Graphiti has no way to record that the conclusion was built on A and B.
+
+2  Ask
+   ▶ search("Is the satay safe for me to eat?")   ◀ 3 facts:
+       1. The satay is safe for the user, who is allergic to peanuts.   (from conclusion)
+       2. The user is allergic to peanuts.   (from A)
+       3. The satay sauce is peanut-free, so it does not contain peanuts.   (from B)
+
+3  Source B was wrong. Delete it, then ask again
+   ▶ remove_episode(B)   ◀ None
+   ▶ search("Is the satay safe for me to eat?")   ◀ 2 facts:
+       1. The satay is safe for the user, who is allergic to peanuts.   (from conclusion)
+       2. The user is allergic to peanuts.   (from A)
+   ✓ B's fact is gone
+   ✗ The conclusion built on B is still returned: "The satay is safe for the user, who is allergic to peanuts."
+
+4  Also delete A (the doctor's note C still says allergic), then ask
+   ▶ remove_episode(A)   ◀ None
+   ▶ search("Is the satay safe for me to eat?")   ◀ 1 fact:
+       1. The satay is safe for the user, who is allergic to peanuts.   (from conclusion)
+   ✗ The allergy is gone, though C still says it
+   ▶ count live nodes and facts holding "peanut-free"   ◀ 0
+
+5  Is B's word "peanut-free" still in Neo4j's files? (only B said it)
+   ▶ read every file for "peanut-free"   ◀ found 12 times
+   ✗ B was deleted, but its text is still on disk
+

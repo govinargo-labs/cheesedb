@@ -1,0 +1,6 @@
+tool | installed size | third-party packages | server it needs
+cheesedb |  11M single binary | 0 (Go standard library only) | none (embedded files)
+graphiti |  74M venv (plus Python 3.12, not counted) | 28 | Neo4j server (999MB image, Java)
+mem0 | 130M venv (plus Python 3.12, not counted) | 33 | Qdrant server (295MB image)
+cognee | 1.1G venv (plus Python 3.12, not counted) | 167 | none (embedded files)
+langmem |  75M venv (plus Python 3.12, not counted) | 51 | none (RAM only: LangGraph's InMemoryStore)

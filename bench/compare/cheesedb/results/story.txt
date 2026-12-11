@@ -1,0 +1,37 @@
+CHEESEDB   no LLM needed · search uses nomic-embed-text · ▶ real call  ◀ what it returned
+
+1  Add three sources, the memories learned from them, then the conclusion
+   ▶ AddLot("user message", "I'm allergic to peanuts")   ◀ id 1   (A)
+   ▶ AddLot("web page", "The satay sauce is peanut-free")   ◀ id 2   (B)
+   ▶ AddLot("doctor's note", "The patient is allergic to peanuts")   ◀ id 3   (C)
+   ▶ Remember("The user is allergic to peanuts", {A} or {C})   ◀ id 4
+   ▶ Remember("The satay sauce is peanut-free", {B})   ◀ id 5
+   ▶ Remember("The satay is safe for the user", {allergy AND sauce})   ◀ id 6
+   cheesedb records what each memory was built on.
+
+2  Ask
+   ▶ Search("Is the satay safe for me to eat?")   ◀ 3 memories:
+       1. The satay is safe for the user   (from conclusion)
+       2. The satay sauce is peanut-free   (from B)
+       3. The user is allergic to peanuts   (from A, C)
+
+3  Source B was wrong. Delete it, then ask again
+   ▶ Recall(B, Fair, Erase)   ◀ removed [5 6]: the sauce and the conclusion built on it, text erased
+   ▶ Search("Is the satay safe for me to eat?")   ◀ 1 memory:
+       1. The user is allergic to peanuts   (from A, C)
+   ✓ B's memory is gone
+   ✓ The conclusion built on B is gone: "the satay is safe" is no longer returned
+   ▶ Get(B)   ◀ Alive: false, Data: nil (erased), SourceType: "web page"
+   ▶ Verify()   ◀ error: <nil> (hash chain intact)
+   ✓ It keeps a record that B was deleted, but not its text
+
+4  Also delete A (the doctor's note C still says allergic), then ask
+   ▶ Recall(A, Fair, Erase)   ◀ removed []: nothing else, the allergy still has C
+   ▶ Search("Is the satay safe for me to eat?")   ◀ 1 memory:
+       1. The user is allergic to peanuts   (from C)
+   ✓ The allergy is kept (C still backs it)
+
+5  Is B's word "peanut-free" still in cheesedb's files? (only B said it)
+   ▶ read every file for "peanut-free"   ◀ found 0 times
+   ✓ B's text is gone from the files
+

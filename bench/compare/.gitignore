@@ -1,0 +1,5 @@
+# Python environments made by the demo and test setup
+.venv/
+__pycache__/
+# A run in progress, or one that failed (see run.sh)
+results.partial/

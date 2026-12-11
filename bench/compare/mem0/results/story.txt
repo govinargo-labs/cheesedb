@@ -1,0 +1,40 @@
+Starting Qdrant...
+MEM0   Qdrant · chat model Qwen4-35B-A3B-MLX-4bit · ▶ real call  ◀ what it returned
+
+1  Add three sources (each tagged with its source), then the conclusion
+   ▶ add("I'm allergic to peanuts", source=A)   ◀ ADD "User has a peanut allergy"
+   ▶ add("The satay sauce is peanut-free", source=B)
+     ◀ ADD "User was told that the satay sauce is peanut-free, relevant to their peanut allergy"
+   ▶ add("The patient is allergic to peanuts", source=C)   ◀ results: [] (stored nothing)
+   ▶ add("The satay is safe for the user", built_on=A+B)   ◀ ADD "The satay is safe for the user"
+   mem0 keeps the "built on" note, but nothing in mem0 acts on it.
+
+2  Ask
+   ▶ search("Is the satay safe for me to eat?")   ◀ 3 memories:
+       1. The satay is safe for the user   (from conclusion)
+       2. User was told that the satay sauce is peanut-free, relevant to their peanut allergy   (from B)
+       3. User has a peanut allergy   (from A)
+
+3  Source B was wrong. Delete it, then ask again
+   ▶ delete(<memory tagged B>)
+     ◀ Memory deleted successfully!   ("User was told that the satay sauce is peanut-free, relevant to their peanut allergy")
+   ▶ search("Is the satay safe for me to eat?")   ◀ 2 memories:
+       1. The satay is safe for the user   (from conclusion)
+       2. User has a peanut allergy   (from A)
+   ✓ B's memory is gone
+   ✗ The conclusion built on B is still returned: "The satay is safe for the user"
+   ▶ history(<B's deleted memory>)
+     ◀ DELETE, old text: "User was told that the satay sauce is peanut-free, relevant to their peanut allergy"
+   ✗ mem0's history still holds the deleted text
+
+4  Also delete A (the doctor's note C still says allergic), then ask
+   ▶ delete(<memory tagged A>)   ◀ Memory deleted successfully!   ("User has a peanut allergy")
+   ▶ search("Is the satay safe for me to eat?")   ◀ 1 memory:
+       1. The satay is safe for the user   (from conclusion)
+   ✗ The allergy is gone, though C still says it
+   ▶ count live memories holding "peanut-free"   ◀ 0
+
+5  Is B's word "peanut-free" still in the files? (only B said it)
+   ▶ read every file for "peanut-free"   ◀ Qdrant: 3 times, mem0 history: 3 times
+   ✗ B was deleted, but its text is still on disk
+

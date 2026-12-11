@@ -1,0 +1,15 @@
+Failed to load spaCy lemma model: spaCy is not installed. Install it with: pip install mem0ai[nlp]
+fastembed not installed - BM25 keyword search disabled. Install it with: pip install "mem0ai[extras]"
+fastembed not installed - BM25 keyword search disabled. Install it with: pip install "mem0ai[extras]"
+fastembed not installed - BM25 keyword search disabled. Install it with: pip install "mem0ai[extras]"
+fastembed not installed - BM25 keyword search disabled. Install it with: pip install "mem0ai[extras]"
+fastembed not installed - BM25 keyword search disabled. Install it with: pip install "mem0ai[extras]"
+fastembed not installed - BM25 keyword search disabled. Install it with: pip install "mem0ai[extras]"
+== part 2 metadata run 1: add (infer=False) median 46.6 ms; delete source with 10000 dependants: 54191 ms; memories left 0
+== part 2 metadata run 2: add (infer=False) median 46.3 ms; delete source with 10000 dependants: 57089 ms; memories left 0
+== part 2 metadata run 3: add (infer=False) median 46.2 ms; delete source with 10000 dependants: 56839 ms; memories left 0
+part 2 metadata median: 56839 ms
+== part 2 run_id run 1: add (infer=False) median 46.0 ms; delete source with 10000 dependants: 61548 ms; memories left 0
+== part 2 run_id run 2: add (infer=False) median 49.8 ms; delete source with 10000 dependants: 62815 ms; memories left 0
+== part 2 run_id run 3: add (infer=False) median 46.6 ms; delete source with 10000 dependants: 52598 ms; memories left 0
+part 2 run_id median: 61548 ms
