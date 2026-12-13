@@ -16,7 +16,8 @@ package main
 //	                          leave unset for servers that do not know it
 //
 // The file stays on each machine, outside the repository, so every user
-// keeps their own server, model and key.
+// keeps their own server, model and key. The first command that needs a
+// model and finds no file writes a commented template there (confTemplate).
 
 import (
 	"bytes"
@@ -71,9 +72,9 @@ func newLLM() (*llm, error) {
 		client: &http.Client{Timeout: 10 * time.Minute},
 	}
 	if c.base == "" || c.model == "" {
-		return nil, fmt.Errorf("the LLM commands need a server and a model. Create %s with, for example:\n"+
+		return nil, fmt.Errorf("the LLM commands need a server and a model. %s and set, for example:\n"+
 			"  base_url = http://localhost:8000/v1\n  model    = your-model-name\n"+
-			"(or set LLM_BASE_URL and LLM_MODEL)", path)
+			"(or set LLM_BASE_URL and LLM_MODEL)", editConf())
 	}
 	switch t := get("thinking"); t {
 	case "":
@@ -84,6 +85,84 @@ func newLLM() (*llm, error) {
 		return nil, fmt.Errorf("thinking must be on or off, not %q", t)
 	}
 	return c, nil
+}
+
+// confTemplate is what writeConfTemplate puts in a new llm.conf. Every line
+// is a comment, so it changes nothing until edited, and it holds no key and
+// no model. A value runs to the end of its line, so each label sits on a
+// line of its own, above its example.
+const confTemplate = `# cheesedb: the model settings for learn, ask, demo, search, forget and embed.
+# Remove the # in front of a setting to use it. Environment variables win
+# over this file: LLM_BASE_URL, LLM_MODEL, LLM_API_KEY, LLM_THINKING,
+# EMBED_BASE_URL, EMBED_MODEL and EMBED_API_KEY.
+#
+# The chat model, for learn, ask and demo: an OpenAI-compatible server and
+# a model it serves. Pick one base_url.
+#
+# Ollama:
+# base_url = http://localhost:11434/v1
+# LM Studio:
+# base_url = http://localhost:1234/v1
+# vLLM:
+# base_url = http://localhost:8000/v1
+# OpenAI:
+# base_url = https://api.openai.com/v1
+#
+# model = your-model-name
+#
+# Only if the server needs a key:
+# api_key = your-key
+#
+# Only for models with a thinking switch, on or off:
+# thinking = off
+#
+# The embedding model, for search, ask, forget and embed. Without
+# embed_base_url, it uses base_url and api_key.
+#
+# embed_model = your-embedding-model
+# embed_base_url = http://localhost:11434/v1
+# embed_api_key = your-key
+`
+
+// writeConfTemplate creates <home>/llm.conf from confTemplate, readable by
+// this user only, and reports whether it did. A file that is already there
+// is never touched, even one another command created a moment ago.
+func writeConfTemplate() (bool, error) {
+	if err := makeHome(); err != nil {
+		return false, err
+	}
+	path := filepath.Join(homeDir, "llm.conf")
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if errors.Is(err, fs.ErrExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	_, err = f.WriteString(confTemplate)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		// O_EXCL made this file ours, and half a template might not parse.
+		os.Remove(path)
+		return false, err
+	}
+	return true, nil
+}
+
+// editConf says where to put missing model settings, for a "not configured"
+// message. With no llm.conf yet, it writes the template first.
+func editConf() string {
+	path := filepath.Join(homeDir, "llm.conf")
+	made, err := writeConfTemplate()
+	switch {
+	case err != nil:
+		return fmt.Sprintf("Create %s (writing a template there failed: %v)", path, err)
+	case made:
+		return fmt.Sprintf("Edit %s (just created, with examples)", path)
+	}
+	return "Edit " + path
 }
 
 // readConf reads "name = value" lines. A missing file is not an error: the

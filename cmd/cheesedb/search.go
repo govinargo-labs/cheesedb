@@ -29,7 +29,7 @@ var (
 	stdout io.Writer = os.Stdout
 )
 
-const embedHelp = `search needs an embedding model. Add to %s/llm.conf, for example:
+const embedHelp = `search needs an embedding model. %s and set, for example:
   embed_base_url = http://localhost:11434/v1
   embed_model    = nomic-embed-text
 (or set EMBED_BASE_URL and EMBED_MODEL), then run: cheesedb embed <agent>`
@@ -91,7 +91,7 @@ func searchArgs(cmd string, args []string) (h tools.Host, limit int, err error) 
 		return h, 0, err
 	}
 	if h.Embed == nil {
-		return h, 0, fmt.Errorf(embedHelp, homeDir)
+		return h, 0, fmt.Errorf(embedHelp, editConf())
 	}
 	return h, limit, nil
 }
@@ -327,7 +327,7 @@ func embedCommand(args []string) error {
 		return err
 	}
 	if h.Embed == nil {
-		return fmt.Errorf(embedHelp, homeDir)
+		return fmt.Errorf(embedHelp, editConf())
 	}
 	n, err := tools.EmbedAll(h)
 	if err == nil {
