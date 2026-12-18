@@ -400,3 +400,25 @@ func TestServerLimits(t *testing.T) {
 		t.Errorf("safeURL kept the credentials: %q", got)
 	}
 }
+
+// search_margin: empty for the default, 0 for no cut (Host.Margin below
+// 0), a number up to 1 as it is; anything else is refused with the
+// expected format.
+func TestParseMargin(t *testing.T) {
+	for _, c := range []struct {
+		in   string
+		want float32
+		ok   bool
+	}{
+		{"", 0, true}, {"0", -1, true}, {"0.14", 0.14, true}, {"1", 1, true},
+		{"-0.1", 0, false}, {"1.5", 0, false}, {"high", 0, false}, {"NaN", 0, false},
+	} {
+		got, err := parseMargin(c.in)
+		if (err == nil) != c.ok || got != c.want {
+			t.Errorf("parseMargin(%q) = %v, %v", c.in, got, err)
+		}
+		if err != nil && !strings.Contains(err.Error(), "search_margin = 0.1") {
+			t.Errorf("parseMargin(%q) error %q does not show the expected format", c.in, err)
+		}
+	}
+}

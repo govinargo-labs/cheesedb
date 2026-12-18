@@ -9,13 +9,15 @@ name: image
 # Nothing to set up: the workflow's own GITHUB_TOKEN signs in to ghcr.io.
 # Actions are pinned to full commit SHAs (the tag is in the comment).
 #
-# Before anything is pushed, the image is scanned with Trivy, and a known
-# HIGH or CRITICAL vulnerability with a fix stops the release. After the
-# push, the image is signed with cosign, keyless: the signature says this
-# workflow, in this repository, built it. Check it with:
+# Before anything is pushed, an amd64 build of the image is scanned with
+# Trivy, and a known HIGH or CRITICAL vulnerability with a fix stops the
+# push. After the push, the image is signed with cosign, keyless: the
+# signature says this workflow, in this repository, built it, and from which
+# ref. The check below accepts only runs on a release tag, so an image built
+# by a manual run from a branch does not pass it. Check it with:
 #   cosign verify ghcr.io/govinargo-labs/cheesedb:<version> \
 #     --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-#     --certificate-identity-regexp '^https://github\.com/govinargo-labs/cheesedb/\.github/workflows/image\.yml@refs/'
+#     --certificate-identity-regexp '^https://github\.com/govinargo-labs/cheesedb/\.github/workflows/image\.yml@refs/tags/v'
 on:
   release:
     types: [published]

@@ -54,6 +54,8 @@ An agent's memory is built from sources it cannot fully trust: user messages, we
 
 Deleting that source is not enough. Everything the agent *learned* from it stays in memory, and the agent keeps acting on it. A plain memory store cannot tell which memories came from where, so it cannot remove them. The [demo](#try-it) shows this with a real LLM: after the bad source is deleted from a plain memory list, the model still gives the same wrong answer.
 
+To see this end to end, [multi-agent-memory-poisoning](https://github.com/govinargo-labs/multi-agent-memory-poisoning) gives four AI security agents one shared memory and a forged change ticket, then deletes the ticket and lets the attacker come back. It runs plain notes, mem0, Graphiti and cheesedb with three local models, and publishes every run and model call, including where cheesedb loses.
+
 ### What cheesedb does
 
 - **Every memory records its sources.** A memory is stored with the sources (or other memories) it was learned from. The engine refuses a memory without one.
@@ -183,7 +185,7 @@ If your chat server also serves the embedding model, `embed_model` alone is enou
 **Use it:**
 
 ```
-cheesedb search alice "what should I eat?"    # the closest live memories, best first
+cheesedb search alice "what should I eat?"    # the closest live memories that stand out, best first
 cheesedb ask alice "what should I eat?"       # search, then the chat model answers from those memories only
 cheesedb forget alice "the pizza place"       # shows the closest memory and what goes with it; erases after a yes
 cheesedb embed alice                          # make memories saved before the model was set up searchable
@@ -191,6 +193,8 @@ cheesedb index alice                          # the agent's index and its model
 ```
 
 Every memory saved with `remember` (in the command and in the MCP server) is made searchable at once, and MCP apps get a seventh tool, `search`. If the model is down, the memory is still saved and the answer says it is not searchable yet; `cheesedb embed` catches up. After changing the model, run `cheesedb embed` again: vectors of two models cannot be compared, so it rebuilds the index.
+
+Search shows only memories that stand out from the rest: each must score at least `search_margin` (default 0.10, set in `llm.conf`) above the typical score of the query against everything searched. When nothing stands out, it says "no close matches" rather than listing unrelated memories, so a model knows the memory has no answer. `cheesedb search --all` (MCP: `"all": true`) shows the closest ones anyway; `search_margin = 0` turns the cut off. Agents with fewer than 20 memories are never cut. The right margin depends on the embedding model.
 
 **Without an embedding model**, nothing changes: sources, memories, recall, erase, verify, reading by id, listing live memories and the six other MCP tools all work, and nothing is sent anywhere. If you already have a vector store, keep it, store only memory ids there, and check each result against cheesedb.
 
@@ -312,7 +316,7 @@ The model gets six tools, and a seventh, `search`, when an embedding model is se
 | Tool | What it does |
 |---|---|
 | `add_lot` | Registers a new outside source (a user message, a web page, a tool result) and returns its id. |
-| `remember` | Stores something learned, with `legs`: the ids of the lots or memories it came from. `summary: true` marks a summary; `ttl` makes it expire. |
+| `remember` | Stores something learned, with `legs`: the ids of the lots or memories it came from. `summary: true` marks a summary; `ttl` makes it expire. One fact in a sentence or two: text over 1,000 characters is refused (a long text goes in a lot). |
 | `recall` | Removes a lot or memory and everything that depended on it, in two calls (see below). The text is erased from disk unless the model passes `erase: false`. `because` names the lot or memory that showed it was wrong (the user's correction), kept with the recall for good. |
 | `get` | Reads one lot or memory by id, and why it was recalled when a cause was given. The text of a recalled item is never shown. |
 | `list_memories` | Lists the memories still alive, newest first, in pages; `since`, `until`, `source_type` and `from` narrow it. |

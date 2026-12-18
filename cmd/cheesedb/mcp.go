@@ -79,6 +79,7 @@ func host(open opener, emb *embedder) tools.Host {
 	}}
 	if emb != nil { // a nil *embedder in the interface would not be a nil Embedder
 		h.Embed = emb
+		h.Margin = emb.margin
 	}
 	return h
 }

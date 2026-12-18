@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -49,7 +50,19 @@ func call(t *testing.T, a *cheesedb.Agent, name, args string) string {
 	return out
 }
 
+// dayRE matches the day the tools show for a record: " [YYYY-MM-DD]" after
+// an id in lists and search, ", written YYYY-MM-DD" in get.
+var dayRE = regexp.MustCompile(` \[\d{4}-\d{2}-\d{2}\]|, written \d{4}-\d{2}-\d{2}`)
+
+// confirmed runs a tool, confirming a recall. Its answer leaves out the
+// days records were written, so the tests do not depend on the date they
+// run; TestToolsShowTheDay checks that the days are there.
 func confirmed(h Host, name, args string) (string, error) {
+	out, err := confirmedWithDays(h, name, args)
+	return dayRE.ReplaceAllString(out, ""), err
+}
+
+func confirmedWithDays(h Host, name, args string) (string, error) {
 	out, err := Call(h, name, []byte(args))
 	if err != nil || name != "recall" {
 		return out, err

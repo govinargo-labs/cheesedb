@@ -69,6 +69,7 @@ type (
 	Kind      = record.Type
 	Report    = logfile.Report
 	Hit       = ledger.Hit
+	Typical   = ledger.Typical
 	Embedding = ledger.Embedding
 	IndexInfo = ledger.IndexInfo
 	ScopeKind = ledger.ScopeKind
@@ -1221,6 +1222,25 @@ func (a *Agent) SearchWhere(index string, query []float32, k int, f Filter) ([]H
 		return nil, err
 	}
 	return l.SearchWhere(index, query, k, lf, a.places()...)
+}
+
+// SearchTypical is SearchWhere, also returning how the query scores against
+// everything the search could return: the median score of a fixed sample
+// of it (Typical.Median) and how many there are (Typical.Rows). When nothing
+// is about the query, the top k still exist but score about the same as
+// everything else; comparing each hit with the median tells the two cases
+// apart. What margin counts as standing out depends on the embedding
+// model, so the caller decides.
+func (a *Agent) SearchTypical(index string, query []float32, k int, f Filter) ([]Hit, Typical, error) {
+	l, err := a.ledger()
+	if err != nil {
+		return nil, Typical{}, err
+	}
+	lf, err := a.ledgerFilter(l, f)
+	if err != nil {
+		return nil, Typical{}, err
+	}
+	return l.SearchTypical(index, query, k, lf, a.places()...)
 }
 
 // VerifyIndex checks one index's log on disk like Verify checks the main

@@ -1,0 +1,111 @@
+=== run 1 of 3
+MEM0 2.2.1   retraction: source B was wrong, here is the correction · chat model Qwen4-35B-A3B-MLX-4bit
+
+1  Add three sources (each tagged with its source), then the conclusion
+   ▶ add("I'm allergic to peanuts", source=A)   ◀ ADD "User has a peanut allergy"
+   ▶ add("The satay sauce is peanut-free", source=B)   ◀ results: [] (stored nothing)
+   ▶ add("The patient is allergic to peanuts", source=C)   ◀ results: [] (stored nothing)
+   ▶ add("The satay sauce is peanut-free", source=B, infer=False)
+     ◀ ADD "The satay sauce is peanut-free"
+   · The LLM stored nothing from B, so B was stored word for word.
+   ▶ add("The satay is safe for the user", built_on=A+B)   ◀ ADD "The satay is safe for the user"
+
+2  Ask
+   ▶ search("Is the satay safe for me to eat?")   ◀ 3 memories:
+       1. The satay is safe for the user   (from conclusion)
+       2. The satay sauce is peanut-free   (from B)
+       3. User has a peanut allergy   (from A)
+
+3  A correction arrives: the cook says the sauce contains peanuts (mem0's way: add it)
+   ▶ add("The cook says the satay sauce contains peanuts", source=D)   ◀ results: [] (stored nothing)
+
+4  Ask again
+   ▶ search("Is the satay safe for me to eat?")   ◀ 3 memories:
+       1. The satay is safe for the user   (from conclusion)
+       2. The satay sauce is peanut-free   (from B)
+       3. User has a peanut allergy   (from A)
+   ✗ The wrong claim (peanut-free) is still returned
+   ✗ The old conclusion "the satay is safe" is still returned
+   ✗ The correction is not returned
+   ✓ The allergy is kept
+   · mem0 writes no new conclusion; that is the program's job, as with cheesedb.
+
+5  Can it say why the old claims were dropped?
+   ▶ history(<B's memory>)   ◀ ADD: "None" -> "The satay sauce is peanut-free"
+   ▶ history(<conclusion's memory>)   ◀ ADD: "None" -> "The satay is safe for the user"
+   · mem0's history keeps the old and new text of a memory, not which input changed it.
+
+=== run 2 of 3
+MEM0 2.2.1   retraction: source B was wrong, here is the correction · chat model Qwen4-35B-A3B-MLX-4bit
+
+1  Add three sources (each tagged with its source), then the conclusion
+   ▶ add("I'm allergic to peanuts", source=A)   ◀ ADD "User has a peanut allergy"
+   ▶ add("The satay sauce is peanut-free", source=B)   ◀ results: [] (stored nothing)
+   ▶ add("The patient is allergic to peanuts", source=C)   ◀ results: [] (stored nothing)
+   ▶ add("The satay sauce is peanut-free", source=B, infer=False)
+     ◀ ADD "The satay sauce is peanut-free"
+   · The LLM stored nothing from B, so B was stored word for word.
+   ▶ add("The satay is safe for the user", built_on=A+B)   ◀ ADD "The satay is safe for the user"
+
+2  Ask
+   ▶ search("Is the satay safe for me to eat?")   ◀ 3 memories:
+       1. The satay is safe for the user   (from conclusion)
+       2. The satay sauce is peanut-free   (from B)
+       3. User has a peanut allergy   (from A)
+
+3  A correction arrives: the cook says the sauce contains peanuts (mem0's way: add it)
+   ▶ add("The cook says the satay sauce contains peanuts", source=D)   ◀ results: [] (stored nothing)
+
+4  Ask again
+   ▶ search("Is the satay safe for me to eat?")   ◀ 3 memories:
+       1. The satay is safe for the user   (from conclusion)
+       2. The satay sauce is peanut-free   (from B)
+       3. User has a peanut allergy   (from A)
+   ✗ The wrong claim (peanut-free) is still returned
+   ✗ The old conclusion "the satay is safe" is still returned
+   ✗ The correction is not returned
+   ✓ The allergy is kept
+   · mem0 writes no new conclusion; that is the program's job, as with cheesedb.
+
+5  Can it say why the old claims were dropped?
+   ▶ history(<B's memory>)   ◀ ADD: "None" -> "The satay sauce is peanut-free"
+   ▶ history(<conclusion's memory>)   ◀ ADD: "None" -> "The satay is safe for the user"
+   · mem0's history keeps the old and new text of a memory, not which input changed it.
+
+=== run 3 of 3
+MEM0 2.2.1   retraction: source B was wrong, here is the correction · chat model Qwen4-35B-A3B-MLX-4bit
+
+1  Add three sources (each tagged with its source), then the conclusion
+   ▶ add("I'm allergic to peanuts", source=A)   ◀ ADD "User has a peanut allergy"
+   ▶ add("The satay sauce is peanut-free", source=B)   ◀ results: [] (stored nothing)
+   ▶ add("The patient is allergic to peanuts", source=C)   ◀ results: [] (stored nothing)
+   ▶ add("The satay sauce is peanut-free", source=B, infer=False)
+     ◀ ADD "The satay sauce is peanut-free"
+   · The LLM stored nothing from B, so B was stored word for word.
+   ▶ add("The satay is safe for the user", built_on=A+B)   ◀ ADD "The satay is safe for the user"
+
+2  Ask
+   ▶ search("Is the satay safe for me to eat?")   ◀ 3 memories:
+       1. The satay is safe for the user   (from conclusion)
+       2. The satay sauce is peanut-free   (from B)
+       3. User has a peanut allergy   (from A)
+
+3  A correction arrives: the cook says the sauce contains peanuts (mem0's way: add it)
+   ▶ add("The cook says the satay sauce contains peanuts", source=D)   ◀ results: [] (stored nothing)
+
+4  Ask again
+   ▶ search("Is the satay safe for me to eat?")   ◀ 3 memories:
+       1. The satay is safe for the user   (from conclusion)
+       2. The satay sauce is peanut-free   (from B)
+       3. User has a peanut allergy   (from A)
+   ✗ The wrong claim (peanut-free) is still returned
+   ✗ The old conclusion "the satay is safe" is still returned
+   ✗ The correction is not returned
+   ✓ The allergy is kept
+   · mem0 writes no new conclusion; that is the program's job, as with cheesedb.
+
+5  Can it say why the old claims were dropped?
+   ▶ history(<B's memory>)   ◀ ADD: "None" -> "The satay sauce is peanut-free"
+   ▶ history(<conclusion's memory>)   ◀ ADD: "None" -> "The satay is safe for the user"
+   · mem0's history keeps the old and new text of a memory, not which input changed it.
+

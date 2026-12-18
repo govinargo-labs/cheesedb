@@ -2,9 +2,11 @@ package tools
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/govinargo-labs/cheesedb"
 )
@@ -246,5 +248,93 @@ func TestFilterArguments(t *testing.T) {
 		if _, err := Call(h, "list_memories", []byte(args)); err == nil {
 			t.Errorf("list_memories %s: no error", args)
 		}
+	}
+}
+
+// tidyStore fills a with n memories about tea and one about rain in Pune,
+// all learned from lot 1, and returns the id of the rain memory.
+func tidyStore(t *testing.T, h Host, n int) cheesedb.ID {
+	t.Helper()
+	callH(t, h, "add_lot", `{"source_type":"user_message","text":"notes"}`)
+	for i := range n {
+		callH(t, h, "remember", fmt.Sprintf(`{"text":"tea note %d","legs":[[1]]}`, i))
+	}
+	callH(t, h, "remember", `{"text":"Pune has rain on Friday","legs":[[1]]}`)
+	return cheesedb.ID(n + 2)
+}
+
+// Search shows only what stands out from the rest: a question the memory
+// can answer gets that memory alone, a question it cannot answer gets "no
+// close matches" instead of the nearest unrelated memories, and all: true
+// shows them anyway.
+func TestSearchCut(t *testing.T) {
+	a := newAgent(t)
+	h := hostWith(t, a, &wordEmbedder{})
+	rain := tidyStore(t, h, 30)
+
+	got := callH(t, h, "search", `{"query":"rain in pune?"}`)
+	if want := fmt.Sprintf("%d: Pune has rain on Friday (match ", rain); !strings.HasPrefix(got, want) || strings.Contains(got, "\n") {
+		t.Errorf("search = %q, want only the rain memory", got)
+	}
+	got = callH(t, h, "search", `{"query":"umbrella"}`)
+	if !strings.HasPrefix(got, "no close matches: nothing stands out") || !strings.Contains(got, "all: true") {
+		t.Errorf("search for what no memory holds = %q, want no close matches", got)
+	}
+	if got = callH(t, h, "search", `{"query":"umbrella","all":true}`); strings.Count(got, "\n") != 9 {
+		t.Errorf("search with all = %q, want the 10 closest", got)
+	}
+	// The command and ask use FindWhere: the same cut.
+	if found, err := Find(h, "umbrella", 10); err != nil || len(found) != 0 {
+		t.Errorf("Find = %v, %v; want nothing", found, err)
+	}
+	// A margin below 0 turns the cut off.
+	h.Margin = -1
+	if got = callH(t, h, "search", `{"query":"umbrella"}`); strings.Count(got, "\n") != 9 {
+		t.Errorf("search with Margin -1 = %q, want the 10 closest", got)
+	}
+	// A huge margin cuts even the rain memory.
+	h.Margin = 1
+	if got = callH(t, h, "search", `{"query":"rain in pune?"}`); !strings.HasPrefix(got, "no close matches") {
+		t.Errorf("search with Margin 1 = %q, want no close matches", got)
+	}
+}
+
+// Under minRowsForCut memories a median says little: nothing is cut.
+func TestSearchNoCutWhenSmall(t *testing.T) {
+	a := newAgent(t)
+	h := hostWith(t, a, &wordEmbedder{})
+	tidyStore(t, h, minRowsForCut-2) // minRowsForCut-1 memories in all
+	if got := callH(t, h, "search", `{"query":"umbrella","limit":3}`); strings.Count(got, "\n") != 2 {
+		t.Errorf("search in a small store = %q, want the 3 closest", got)
+	}
+}
+
+// Every memory a model reads comes with the day it was written: after the
+// id in search and list_memories, as "written" in get.
+func TestToolsShowTheDay(t *testing.T) {
+	a := newAgent(t)
+	h := hostWith(t, a, &wordEmbedder{})
+	callH(t, h, "add_lot", `{"source_type":"user_message","text":"I live in Pune"}`)
+	callH(t, h, "remember", `{"text":"user lives in Pune","legs":[[1]]}`)
+	day := func(id cheesedb.ID) string {
+		it, err := a.Get(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return time.UnixMilli(it.Written).UTC().Format(time.DateOnly)
+	}
+	for _, c := range []struct{ tool, args, want string }{
+		{"list_memories", `{}`, "2 [" + day(2) + "]: user lives in Pune"},
+		{"search", `{"query":"pune"}`, "2 [" + day(2) + "]: user lives in Pune (match "},
+		{"get", `{"id":2}`, "memory 2 (alive, written " + day(2) + "): user lives in Pune"},
+		{"get", `{"id":1}`, "lot 1 (alive, written " + day(1) + "): I live in Pune"},
+	} {
+		got, err := confirmedWithDays(h, c.tool, c.args)
+		if err != nil || !strings.HasPrefix(got, c.want) {
+			t.Errorf("%s %s = %q, %v; want it to start %q", c.tool, c.args, got, err, c.want)
+		}
+	}
+	if !strings.Contains(Instructions(h), "do not put the date in the text") {
+		t.Error("the instructions do not tell the model the date is shown")
 	}
 }

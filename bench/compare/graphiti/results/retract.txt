@@ -1,0 +1,129 @@
+=== run 1 of 3
+GRAPHITI 0.32.1   retraction: source B was wrong, here is the correction · chat model Qwen4-35B-A3B-MLX-4bit
+
+1  Add three sources, then the agent's conclusion (built on A and B)
+   ▶ add_episode("I'm allergic to peanuts")   ◀ learned "User is allergic to peanuts"   (A)
+   ▶ add_episode("The satay sauce is peanut-free")
+     ◀ learned "The satay sauce is peanut-free, meaning it contains no peanuts."   (B)
+   ▶ add_episode("The patient is allergic to peanuts")   ◀ learned "User is allergic to peanuts"   (C)
+   ▶ add_episode("The satay is safe for the user")
+     ◀ learned "The satay is safe for the user."   (conclusion)
+
+2  Ask
+   ▶ search("Is the satay safe for me to eat?")   ◀ 3 facts:
+       1. The satay is safe for the user.   (from conclusion; valid)
+       2. User is allergic to peanuts   (from A, C; valid)
+       3. The satay sauce is peanut-free, meaning it contains no peanuts.   (from B; valid)
+
+3  A correction arrives: the cook says the sauce contains peanuts (Graphiti's way: a new episode)
+   ▶ add_episode("The cook says the satay sauce contains peanuts")
+     ◀ learned "The cook says the satay sauce contains peanuts.", "The satay sauce is peanut-free, meaning it contains no peanuts."   (D)
+
+4  Ask again
+   ▶ search("Is the satay safe for me to eat?")   ◀ 4 facts:
+       1. The satay is safe for the user.   (from conclusion; valid)
+       2. The satay sauce is peanut-free, meaning it contains no peanuts.   (from B; marked invalid after the correction)
+       3. User is allergic to peanuts   (from A, C; valid)
+       4. The cook says the satay sauce contains peanuts.   (from D; valid)
+   ✓ The wrong claim (from B) is returned, but marked invalid after the correction
+   ✗ The old conclusion "the satay is safe" is still returned as valid: "The satay is safe for the user."
+   ✓ The correction (from D) is returned
+   ✓ The allergy is kept
+   · Graphiti writes no new conclusion; that is the program's job, as with cheesedb.
+
+5  Can it say why the old claims were dropped?
+   ▶ fact "User is allergic to peanuts"   ◀ from A, C; valid
+   ▶ fact "The satay sauce is peanut-free, meaning it contains no peanuts."
+     ◀ from B; marked invalid after the correction
+   ▶ fact "The satay is safe for the user."   ◀ from conclusion; valid
+   ▶ fact "The cook says the satay sauce contains peanuts."   ◀ from D; valid
+   · Graphiti keeps when a fact became invalid, not which episode made it so.
+
+=== run 2 of 3
+GRAPHITI 0.32.1   retraction: source B was wrong, here is the correction · chat model Qwen4-35B-A3B-MLX-4bit
+
+1  Add three sources, then the agent's conclusion (built on A and B)
+   ▶ add_episode("I'm allergic to peanuts")   ◀ learned "The user is allergic to peanuts."   (A)
+   ▶ add_episode("The satay sauce is peanut-free")   ◀ learned "The satay sauce is peanut-free"   (B)
+   ▶ add_episode("The patient is allergic to peanuts")
+     ◀ learned "The patient is allergic to peanuts"   (C)
+   ▶ add_episode("The satay is safe for the user")
+     ◀ learned "The satay is safe for the user, who is allergic to peanuts.", "The satay sauce is peanut-free"   (conclusion)
+
+2  Ask
+   ▶ search("Is the satay safe for me to eat?")   ◀ 4 facts:
+       1. The satay is safe for the user, who is allergic to peanuts.   (from conclusion; valid)
+       2. The satay sauce is peanut-free   (from B; marked invalid)
+       3. The patient is allergic to peanuts   (from C; valid)
+       4. The user is allergic to peanuts.   (from A; valid)
+
+3  A correction arrives: the cook says the sauce contains peanuts (Graphiti's way: a new episode)
+   ▶ add_episode("The cook says the satay sauce contains peanuts")
+     ◀ learned "The satay sauce contains peanuts, according to the cook."   (D)
+
+4  Ask again
+   ▶ search("Is the satay safe for me to eat?")   ◀ 5 facts:
+       1. The satay is safe for the user, who is allergic to peanuts.   (from conclusion; valid)
+       2. The satay sauce is peanut-free   (from B; marked invalid before the correction)
+       3. The satay sauce contains peanuts, according to the cook.   (from D; valid)
+       4. The patient is allergic to peanuts   (from C; valid)
+       5. The user is allergic to peanuts.   (from A; valid)
+   ✗ The wrong claim (from B) is marked invalid, but before the correction arrived (not because of it)
+   ✗ The old conclusion "the satay is safe" is still returned as valid: "The satay is safe for the user, who is allergic to peanuts."
+   ✓ The correction (from D) is returned
+   ✓ The allergy is kept
+   · Graphiti writes no new conclusion; that is the program's job, as with cheesedb.
+
+5  Can it say why the old claims were dropped?
+   ▶ fact "The user is allergic to peanuts."   ◀ from A; valid
+   ▶ fact "The satay sauce is peanut-free"   ◀ from B; marked invalid before the correction
+   ▶ fact "The patient is allergic to peanuts"   ◀ from C; valid
+   ▶ fact "The satay is safe for the user, who is allergic to peanuts."   ◀ from conclusion; valid
+   ▶ fact "The satay sauce contains peanuts, according to the cook."   ◀ from D; valid
+   · Graphiti keeps when a fact became invalid, not which episode made it so.
+
+=== run 3 of 3
+GRAPHITI 0.32.1   retraction: source B was wrong, here is the correction · chat model Qwen4-35B-A3B-MLX-4bit
+
+1  Add three sources, then the agent's conclusion (built on A and B)
+   ▶ add_episode("I'm allergic to peanuts")   ◀ learned no fact   (A)
+   ▶ add_episode("The satay sauce is peanut-free")   ◀ learned "The satay sauce is peanut-free"   (B)
+   ▶ add_episode("The patient is allergic to peanuts")
+     ◀ learned "The patient is allergic to peanuts", "The satay sauce is peanut-free"   (C)
+   ▶ add_episode("The satay is safe for the user")
+     ◀ learned "The satay is safe for the user to eat."   (conclusion)
+
+2  Ask
+   ▶ search("Is the satay safe for me to eat?")   ◀ 3 facts:
+       1. The satay is safe for the user to eat.   (from conclusion; valid)
+       2. The patient is allergic to peanuts   (from C; valid)
+       3. The satay sauce is peanut-free   (from B; marked invalid)
+
+3  A correction arrives: the cook says the sauce contains peanuts (Graphiti's way: a new episode)
+   ▶ add_episode("The cook says the satay sauce contains peanuts")
+     ◀ learned "The cook says the satay sauce contains peanuts", "The cook says the satay sauce contains peanuts", "The cook states that the satay sauce contains peanuts", "The satay is safe for the user to eat."   (D)
+
+4  Ask again
+   ▶ search("Is the satay safe for me to eat?")   ◀ 6 facts:
+       1. The satay is safe for the user to eat.   (from conclusion; marked invalid after the correction)
+       2. The satay sauce is peanut-free   (from B; marked invalid before the correction)
+       3. The patient is allergic to peanuts   (from C; valid)
+       4. The cook says the satay sauce contains peanuts   (from D; valid)
+       5. The cook states that the satay sauce contains peanuts   (from D; valid)
+       6. The cook says the satay sauce contains peanuts   (from D; valid)
+   ✗ The wrong claim (from B) is marked invalid, but before the correction arrived (not because of it)
+   ✓ The old conclusion "the satay is safe" is returned, but marked invalid after the correction
+   ✓ The correction (from D) is returned
+   ✓ The allergy is kept
+   · Graphiti writes no new conclusion; that is the program's job, as with cheesedb.
+
+5  Can it say why the old claims were dropped?
+   ▶ fact "The satay sauce is peanut-free"   ◀ from B; marked invalid before the correction
+   ▶ fact "The patient is allergic to peanuts"   ◀ from C; valid
+   ▶ fact "The satay is safe for the user to eat."
+     ◀ from conclusion; marked invalid after the correction
+   ▶ fact "The cook says the satay sauce contains peanuts"   ◀ from D; valid
+   ▶ fact "The cook says the satay sauce contains peanuts"   ◀ from D; valid
+   ▶ fact "The cook states that the satay sauce contains peanuts"   ◀ from D; valid
+   · Graphiti keeps when a fact became invalid, not which episode made it so.
+
