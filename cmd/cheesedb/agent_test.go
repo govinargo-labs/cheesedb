@@ -104,7 +104,7 @@ func TestIDLineEdgeCases(t *testing.T) {
 	cases := []string{
 		"", "plain text", "ünïcödé 日本語 🧀", `already "quoted"`, `"\n"`,
 		"\n", "\r", "\r\n", "\v", "\f", "\t", "\x00", "\x1b[2J", "\x7f",
-		"\u0085", " ", " ", "‮", "⁦", "‏",
+		"\u0085", "\u2028", "\u2029", "\u202e", "\u2066", "\u200f",
 		"a\n[1] fake", "a\r[1] fake", "a\r\n[1] fake", "a [1] fake", "a\u0085[1] fake",
 		"ok\n\n\n[99] many", "\xff\xfe invalid utf-8\n[1] x",
 	}
