@@ -28,6 +28,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"strconv"
 	"strings"
@@ -40,6 +41,13 @@ import (
 
 // Index is the name of the index that remember and search use.
 const Index = "default"
+
+// MaxMemoryText is the most characters remember stores in one memory. A
+// memory is one fact, decision or preference; a long text is a source and
+// goes in a lot, which has no limit. Without a limit, models copy whole
+// documents into memories, and search fills with long near-duplicates.
+// Only the tools have it: an application using the library decides itself.
+const MaxMemoryText = 1000
 
 // Host is what the tools need from the program serving them.
 type Host struct {
@@ -59,7 +67,28 @@ type Host struct {
 	// something unique to the caller (a hash of its token). nil when the
 	// process serves one agent only.
 	Bind []byte
+	// Margin is how far above the typical score a search result must be to
+	// be shown (see DefaultMargin). 0 means DefaultMargin; below 0, search
+	// shows the top results however poorly they match.
+	Margin float32
 }
+
+// DefaultMargin is how far above the typical score (the median score of
+// everything the search could return) a result must be to be shown. A
+// fixed floor would not work, because each embedding model scores on its
+// own scale; nor would "close to the best", because when nothing matches,
+// everything is close to the best. Measured on one real store (42
+// memories, 17 labelled questions, one embedding model): at 0.10, 10 of 11
+// answerable questions still got their answer and 5 of 6 unanswerable ones
+// got "no close matches"; at 0.14, every unanswerable one was empty but 3
+// answers were lost. A hidden answer costs more than one stray line, so
+// the lower value. A first value, to be checked on more stores and models.
+const DefaultMargin = 0.10
+
+// minRowsForCut is the fewest memories a search must look at before it
+// drops results that do not stand out: the median of a handful says
+// little.
+const minRowsForCut = 20
 
 // Embedder turns texts into vectors, one per text, in order.
 type Embedder interface {
@@ -99,9 +128,11 @@ func List(h Host) []Tool {
 				`[[3]] means "from 3"; [[1],[2]] means "from 1, or separately from 2"; [[4,6]] means "needs both 4 and 6". ` +
 				"If a source is recalled, everything learned only from it is removed. " +
 				"For a summary of several sources, pass summary true and all their ids in one leg, e.g. [[3,4,5]]: " +
-				"it is removed when any of them is recalled, and the recall tells you which are left to write a new one from.",
+				"it is removed when any of them is recalled, and the recall tells you which are left to write a new one from. " +
+				"Keep text to one fact, decision or preference in a sentence or two (at most " + strconv.Itoa(MaxMemoryText) + " characters), " +
+				"and store only what will be worth knowing later and is not already kept elsewhere, such as in a file the user has.",
 			InputSchema: json.RawMessage(`{"type":"object","properties":{` +
-				`"text":{"type":"string","description":"what you learned"},` +
+				`"text":{"type":"string","maxLength":` + strconv.Itoa(MaxMemoryText) + `,"description":"what you learned, in a sentence or two"},` +
 				`"legs":{"type":"array","minItems":1,"items":{"type":"array","minItems":1,"items":{"type":"integer","minimum":1}}},` +
 				`"summary":{"type":"boolean","description":"true if text summarizes the ids in legs"},` +
 				`"ttl":{"type":"string","description":"optional: how long to keep it, e.g. 30d or 12h; after that it is forgotten. Leave out to keep it"}},` +
@@ -133,7 +164,7 @@ func List(h Host) []Tool {
 		},
 		{
 			Name: "list_memories",
-			Description: "List the memories you still have, newest first, one per line as id: text. " +
+			Description: "List the memories you still have, newest first, one per line as id [day written]: text. " +
 				"If there are more, the last line says which before value fetches the next page. " +
 				"The optional since, until, source_type and from narrow the list.",
 			InputSchema: json.RawMessage(`{"type":"object","properties":{` +
@@ -156,12 +187,14 @@ func List(h Host) []Tool {
 	if h.Embed != nil {
 		list = append(list, Tool{
 			Name: "search",
-			Description: "Find the memories closest in meaning to a question or topic, best match first, one per line as id: text. " +
+			Description: "Find the memories closest in meaning to a question or topic, best match first, one per line as id [day written]: text. " +
+				"Only memories that stand out from the rest are shown; if none do, it says so, and the memory probably does not hold the answer. " +
 				"Recalled memories never appear. Use it before answering from memory. " +
 				"The optional since, until, source_type and from narrow the search.",
 			InputSchema: json.RawMessage(`{"type":"object","properties":{` +
 				`"query":{"type":"string","description":"what you want to know about"},` +
 				`"limit":{"type":"integer","minimum":1,"maximum":50,"description":"default 10"},` +
+				`"all":{"type":"boolean","description":"optional: true shows the closest memories even if none stands out"},` +
 				filterSchema + `},` +
 				`"required":["query"],"additionalProperties":false}`),
 		})
@@ -207,11 +240,14 @@ func (in filterIn) filter() (cheesedb.Filter, error) {
 // It is kept next to the tool descriptions so all the text a model reads
 // is in one place.
 func Instructions(h Host) string {
-	s := "This is your long-term memory. Before you remember anything, add each new source you read as a lot. " +
+	s := "This is your long-term memory. Keep it small: each memory is one fact, decision or preference in a sentence or two, " +
+		"and only what will be worth knowing later and is not already kept elsewhere, such as in a file the user has. " +
+		"Before you remember anything, add each new source you read as a lot. " +
 		"Always give remember the ids it was learned from; a conclusion links to the memories it is based on, never to a new lot. " +
 		"If a source turns out to be wrong, recall it; when the user corrected it, add the correction as a lot and pass its id as because. " +
 		"When a recall says a summary lost a source, write a new summary from the sources it names and store it with remember, summary true. " +
-		"To explain why you believe something, trace it."
+		"To explain why you believe something, trace it. " +
+		"Every memory is shown with the day it was written, as id [YYYY-MM-DD]: text, so do not put the date in the text."
 	if h.Embed != nil {
 		s += " To find what you already know about something, use search." +
 			" When the user asks you to forget something described in words, search for it, show the user what you found," +
@@ -245,7 +281,11 @@ func Call(h Host, name string, args []byte) (string, error) {
 		}
 	}
 	if run == nil {
-		return "", fmt.Errorf("unknown tool %q", name)
+		names := make([]string, 0, 7)
+		for _, t := range List(h) {
+			names = append(names, t.Name)
+		}
+		return "", fmt.Errorf("unknown tool %q. Expected one of: %s", name, strings.Join(names, ", "))
 	}
 	a, done, err := h.Open()
 	if err != nil {
@@ -261,11 +301,11 @@ func addLot(a *cheesedb.Agent, args []byte) (string, error) {
 		Text       string `json:"text"`
 		TTL        string `json:"ttl"`
 	}
-	if err := decode(args, &in); err != nil {
+	if err := decode("add_lot", args, &in); err != nil {
 		return "", err
 	}
 	if in.SourceType == "" || in.Text == "" {
-		return "", errors.New("add_lot needs source_type and text")
+		return "", badArgs("add_lot", "source_type and text are both required")
 	}
 	a, done, err := withTTL(a, in.TTL)
 	if err != nil {
@@ -286,11 +326,16 @@ func remember(h Host, args []byte) (string, error) {
 		Summary bool           `json:"summary"`
 		TTL     string         `json:"ttl"`
 	}
-	if err := decode(args, &in); err != nil {
+	if err := decode("remember", args, &in); err != nil {
 		return "", err
 	}
 	if in.Text == "" || len(in.Legs) == 0 {
-		return "", errors.New("remember needs text and at least one leg, e.g. legs [[3]]")
+		return "", badArgs("remember", "text and at least one leg are required")
+	}
+	if n := utf8.RuneCountInString(in.Text); n > MaxMemoryText {
+		return "", badArgs("remember", fmt.Sprintf("text is %d characters, more than the %d a memory holds. "+
+			"A memory is one fact, decision or preference in a sentence or two: write the point of it, "+
+			"and keep a long text as a lot (add_lot) to give as its leg", n, MaxMemoryText))
 	}
 	if in.TTL != "" {
 		if _, err := cheesedb.ParseTTL(in.TTL); err != nil {
@@ -318,12 +363,15 @@ func remember(h Host, args []byte) (string, error) {
 	if in.Summary {
 		// A summary needs every source it summarizes: one leg.
 		if len(in.Legs) != 1 {
-			return "", errors.New("a summary takes its sources as one leg, e.g. legs [[3,4,5]]")
+			return "", badArgs("remember", "a summary takes all its sources as one leg, e.g. legs [[3,4,5]]")
 		}
 		id, err = w.Summarize([]byte(in.Text), in.Legs[0]...)
 		out = "summary"
 	} else {
 		id, err = w.Remember([]byte(in.Text), in.Legs...)
+	}
+	if errors.Is(err, cheesedb.ErrBadLegs) { // an empty leg, an id twice, two equal legs
+		return "", badArgs("remember", strings.TrimPrefix(err.Error(), "ledger: "))
 	}
 	if err != nil {
 		return "", err
@@ -366,9 +414,10 @@ func search(h Host, args []byte) (string, error) {
 	var in struct {
 		Query string `json:"query"`
 		Limit int    `json:"limit"`
+		All   bool   `json:"all"`
 		filterIn
 	}
-	if err := decode(args, &in); err != nil {
+	if err := decode("search", args, &in); err != nil {
 		return "", err
 	}
 	f, err := in.filter()
@@ -376,15 +425,15 @@ func search(h Host, args []byte) (string, error) {
 		return "", err
 	}
 	if in.Query == "" {
-		return "", errors.New("search needs a query")
+		return "", badArgs("search", "query is required")
 	}
 	if in.Limit == 0 {
 		in.Limit = 10
 	}
 	if in.Limit < 0 || in.Limit > 50 {
-		return "", errors.New("limit must be 1 to 50")
+		return "", badArgs("search", "limit must be 1 to 50")
 	}
-	found, cut, err := findWhere(h, in.Query, in.Limit, f)
+	r, cut, err := findWhere(h, in.Query, in.Limit, f, in.All)
 	var b strings.Builder
 	if cut {
 		b.WriteString(cutWarning) // search may be the only tool the model calls
@@ -394,13 +443,29 @@ func search(h Host, args []byte) (string, error) {
 	} else if err != nil {
 		return "", err
 	}
-	if len(found) == 0 {
+	if len(r.found) == 0 && r.dropped > 0 {
+		fmt.Fprintf(&b, "no close matches: nothing stands out from the rest of the memory (best match %.2f, typical %.2f). "+
+			"To see the closest anyway, pass all: true (cheesedb search --all)", r.best, r.typical)
+		return b.String(), nil
+	}
+	if len(r.found) == 0 {
 		return b.String() + "no matches", nil
 	}
-	for _, f := range found {
-		fmt.Fprintf(&b, "%d: %s (match %.2f)\n", f.ID, oneLine(f.Text), f.Score)
+	for _, f := range r.found {
+		fmt.Fprintf(&b, "%d%s: %s (match %.2f)\n", f.ID, day(f.Written), OneLine(f.Text), f.Score)
 	}
 	return strings.TrimSuffix(b.String(), "\n"), nil
+}
+
+// day is " [YYYY-MM-DD]", the UTC day a record was written (unix
+// milliseconds), as the tools show it after an id; "" if the time is not
+// known. A model then sees how old a memory is without the date being
+// typed into its text.
+func day(written int64) string {
+	if written <= 0 {
+		return ""
+	}
+	return " [" + time.UnixMilli(written).UTC().Format(time.DateOnly) + "]"
 }
 
 // cutWarning starts the answer of list_memories and search when the
@@ -414,14 +479,16 @@ const NothingYet = "nothing is searchable yet: new memories become searchable as
 // Found is one search result: a live memory and how close it is in
 // meaning to the query (cosine similarity, 1 = same direction).
 type Found struct {
-	ID    cheesedb.ID
-	Text  string
-	Score float32
+	ID      cheesedb.ID
+	Text    string
+	Score   float32
+	Written int64 // when it was written, unix milliseconds
 }
 
 // Find returns up to limit live memories closest in meaning to query, best
-// first. It is search without the formatting, for hosts that hand the
-// results to a model themselves (cheesedb ask). It returns
+// first, leaving out those that do not stand out from the rest (see
+// DefaultMargin). It is search without the formatting, for hosts that hand
+// the results to a model themselves (cheesedb ask). It returns
 // cheesedb.ErrNoIndex when nothing is searchable yet.
 func Find(h Host, query string, limit int) ([]Found, error) {
 	return FindWhere(h, query, limit, cheesedb.Filter{})
@@ -429,42 +496,67 @@ func Find(h Host, query string, limit int) ([]Found, error) {
 
 // FindWhere is Find among the memories that match f.
 func FindWhere(h Host, query string, limit int, f cheesedb.Filter) ([]Found, error) {
-	found, _, err := findWhere(h, query, limit, f)
-	return found, err
+	r, _, err := findWhere(h, query, limit, f, false)
+	return r.found, err
+}
+
+// findResult is what findWhere found, and what it left out.
+type findResult struct {
+	found   []Found
+	dropped int     // results left out because they did not stand out
+	best    float32 // the best score, also when it was left out
+	typical float32 // the median score of everything searched
 }
 
 // findWhere is FindWhere, also saying whether the agent's log was ever
-// cut, from the same open.
-func findWhere(h Host, query string, limit int, f cheesedb.Filter) (found []Found, cut bool, err error) {
+// cut, from the same open. With all, nothing is left out.
+func findWhere(h Host, query string, limit int, f cheesedb.Filter, all bool) (r findResult, cut bool, err error) {
 	if h.Embed == nil {
-		return nil, false, errors.New("search needs an embedding model")
+		return r, false, errors.New("search needs an embedding model")
 	}
 	vec, err := embedOne(h.Embed, query)
 	if err != nil {
-		return nil, false, err
+		return r, false, err
 	}
 	a, done, err := h.Open()
 	if err != nil {
-		return nil, false, err
+		return r, false, err
 	}
 	defer done()
 	cut = a.Report().Cuts != ""
 	if err := useIndex(a, h.Embed.Model(), len(vec), false); err != nil {
-		return nil, cut, err
+		return r, cut, err
 	}
-	hits, err := a.SearchWhere(Index, vec, limit, f)
+	hits, typ, err := a.SearchTypical(Index, vec, limit, f)
 	if err != nil {
-		return nil, cut, err
+		return r, cut, err
 	}
-	found = make([]Found, 0, len(hits))
+	r.typical = typ.Median
+	if len(hits) > 0 {
+		r.best = hits[0].Score
+	}
+	margin := h.Margin
+	if margin == 0 {
+		margin = DefaultMargin
+	}
+	if !all && margin > 0 && typ.Rows >= minRowsForCut {
+		// Hits come best first, so the ones that stand out are a prefix.
+		n := 0
+		for n < len(hits) && hits[n].Score >= typ.Median+margin {
+			n++
+		}
+		r.dropped = len(hits) - n
+		hits = hits[:n]
+	}
+	r.found = make([]Found, 0, len(hits))
 	for _, hit := range hits {
 		it, err := a.Get(hit.ID)
 		if err != nil {
-			return nil, cut, err
+			return findResult{}, cut, err
 		}
-		found = append(found, Found{hit.ID, show(it), hit.Score})
+		r.found = append(r.found, Found{hit.ID, show(it), hit.Score, it.Written})
 	}
-	return found, cut, nil
+	return r, cut, nil
 }
 
 // useIndex checks that the search index exists and was built with model
@@ -655,7 +747,7 @@ func recall(h Host, args []byte) (string, error) {
 		Confirm string      `json:"confirm"`
 		Because cheesedb.ID `json:"because"`
 	}
-	if err := decode(args, &in); err != nil {
+	if err := decode("recall", args, &in); err != nil {
 		return "", err
 	}
 	// Fair unless asked: a model's mistake removes as few memories as
@@ -668,7 +760,7 @@ func recall(h Host, args []byte) (string, error) {
 	case "strict":
 		mode = cheesedb.Strict
 	default:
-		return "", fmt.Errorf("mode must be fair or strict, not %q", in.Mode)
+		return "", badArgs("recall", fmt.Sprintf("mode must be fair or strict, not %q", in.Mode))
 	}
 	reason := cheesedb.Erase
 	if in.Erase != nil && !*in.Erase {
@@ -920,7 +1012,7 @@ func get(a *cheesedb.Agent, args []byte) (string, error) {
 	var in struct {
 		ID cheesedb.ID `json:"id"`
 	}
-	if err := decode(args, &in); err != nil {
+	if err := decode("get", args, &in); err != nil {
 		return "", err
 	}
 	it, err := a.Get(in.ID)
@@ -939,7 +1031,10 @@ func get(a *cheesedb.Agent, args []byte) (string, error) {
 	if it.RecalledBecause != 0 {
 		state = fmt.Sprintf("recalled because of %d", it.RecalledBecause)
 	}
-	return fmt.Sprintf("%s %d (%s): %s", kind, it.ID, state, oneLine(show(it))), nil
+	if it.Written > 0 {
+		state += ", written " + time.UnixMilli(it.Written).UTC().Format(time.DateOnly)
+	}
+	return fmt.Sprintf("%s %d (%s): %s", kind, it.ID, state, OneLine(show(it))), nil
 }
 
 func listMemories(a *cheesedb.Agent, args []byte) (string, error) {
@@ -948,7 +1043,7 @@ func listMemories(a *cheesedb.Agent, args []byte) (string, error) {
 		Before cheesedb.ID `json:"before"`
 		filterIn
 	}
-	if err := decode(args, &in); err != nil {
+	if err := decode("list_memories", args, &in); err != nil {
 		return "", err
 	}
 	f, err := in.filter()
@@ -959,7 +1054,7 @@ func listMemories(a *cheesedb.Agent, args []byte) (string, error) {
 		in.Limit = 50
 	}
 	if in.Limit < 0 || in.Limit > 200 {
-		return "", errors.New("limit must be 1 to 200")
+		return "", badArgs("list_memories", "limit must be 1 to 200")
 	}
 	ids, err := a.ActiveWhere(f) // live memories, oldest first
 	if err != nil {
@@ -983,7 +1078,7 @@ func listMemories(a *cheesedb.Agent, args []byte) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		fmt.Fprintf(&b, "%d: %s\n", id, oneLine(show(it)))
+		fmt.Fprintf(&b, "%d%s: %s\n", id, day(it.Written), OneLine(show(it)))
 		n++
 	}
 	if n == 0 {
@@ -996,7 +1091,7 @@ func trace(a *cheesedb.Agent, args []byte) (string, error) {
 	var in struct {
 		ID cheesedb.ID `json:"id"`
 	}
-	if err := decode(args, &in); err != nil {
+	if err := decode("trace", args, &in); err != nil {
 		return "", err
 	}
 	t, err := a.Trace(in.ID)
@@ -1096,16 +1191,56 @@ func traceLine(n cheesedb.TraceNode, showRecalled bool) string {
 
 // decode reads a tool's arguments strictly: an unknown field (say "from"
 // instead of "legs") is an error the model can see, not silently ignored.
-func decode(args []byte, v any) error {
+func decode(tool string, args []byte, v any) error {
 	if len(bytes.TrimSpace(args)) == 0 {
 		args = []byte("{}") // a tool called with no arguments at all
 	}
 	d := json.NewDecoder(bytes.NewReader(args))
 	d.DisallowUnknownFields()
 	if err := d.Decode(v); err != nil {
-		return fmt.Errorf("bad arguments: %v", err)
+		return badArgs(tool, jsonProblem(err))
 	}
 	return nil
+}
+
+// Expected is each tool's arguments as an example. Every argument error
+// ends with it (badArgs), so a model that got the shape wrong sees what the
+// right one is and can fix its next call, instead of guessing again.
+// Optional arguments are marked; keep these in step with List.
+var Expected = map[string]string{
+	"add_lot":       `{"source_type": "user_message", "text": "the source's content", "ttl": "30d" (optional)}`,
+	"remember":      `{"text": "what you learned, in a sentence or two (at most 1000 characters)", "legs": [[3]], "summary": false (optional), "ttl": "30d" (optional)}; legs is a list of lists of ids: [[3]] from 3, [[1], [2]] from 1 or from 2, [[4, 6]] needs both 4 and 6`,
+	"recall":        `{"id": 12, "mode": "fair" or "strict" (optional), "because": 15 (optional), "erase": true (optional), "confirm": "the code from the first call" (leave out the first time)}`,
+	"get":           `{"id": 12}`,
+	"list_memories": `{"limit": 50 (optional, 1 to 200), "before": 120 (optional), "since": "7d" (optional), "until": "2025-06-01" (optional), "source_type": "user_message" (optional), "from": 3 (optional)}`,
+	"trace":         `{"id": 12}`,
+	"search":        `{"query": "what you want to know about", "limit": 10 (optional, 1 to 50), "all": false (optional), "since", "until", "source_type", "from" (optional, as in list_memories)}`,
+}
+
+// badArgs is an argument error for the model: what is wrong, then the
+// shape the tool expects.
+func badArgs(tool, problem string) error {
+	return fmt.Errorf("bad arguments for %s: %s. Expected: %s", tool, problem, Expected[tool])
+}
+
+// jsonProblem says in plain words what is wrong with a tool's JSON
+// arguments; Go's own message names Go types the model knows nothing about.
+func jsonProblem(err error) string {
+	var typ *json.UnmarshalTypeError
+	var syn *json.SyntaxError
+	switch {
+	case errors.As(err, &typ) && typ.Field != "":
+		return fmt.Sprintf("%s has the wrong type (got a JSON %s)", typ.Field, typ.Value)
+	case errors.As(err, &typ):
+		return fmt.Sprintf("the arguments must be a JSON object, not a JSON %s", typ.Value)
+	case errors.As(err, &syn):
+		return fmt.Sprintf("not valid JSON (%v)", err)
+	case errors.Is(err, io.ErrUnexpectedEOF):
+		return "not valid JSON (it ends too early)"
+	case strings.HasPrefix(err.Error(), "json: unknown field "):
+		return "unknown argument " + strings.TrimPrefix(err.Error(), "json: unknown field ")
+	}
+	return err.Error()
 }
 
 // show returns an item's content as text for the model. The text of a
@@ -1127,11 +1262,12 @@ func show(it cheesedb.Item) string {
 	return string(it.Data)
 }
 
-// oneLine keeps a text on its own line in a tool's answer. Text with a
+// OneLine keeps a text on its own line in a tool's answer, and in the
+// command's model prompts (learn, ask). Text with a
 // line break, another control character or a bidi override is quoted, so a
 // memory cannot fake extra lines (another id, or the paging hint) and lead
 // the model to the wrong one. Plain text is shown as it is.
-func oneLine(s string) string {
+func OneLine(s string) string {
 	if strings.ContainsFunc(s, func(r rune) bool {
 		return unicode.IsControl(r) || unicode.In(r, unicode.Bidi_Control, unicode.Zl, unicode.Zp)
 	}) {

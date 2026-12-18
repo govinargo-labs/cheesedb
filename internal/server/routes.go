@@ -554,7 +554,7 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request, a *cheesedb.Agen
 		s.writeErr(w, err)
 		return
 	}
-	hits, err := a.SearchWhere(r.PathValue("name"), in.Vector, k, f)
+	hits, typ, err := a.SearchTypical(r.PathValue("name"), in.Vector, k, f)
 	if err != nil {
 		s.writeErr(w, err)
 		return
@@ -563,7 +563,11 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request, a *cheesedb.Agen
 	for _, h := range hits {
 		out = append(out, map[string]any{"id": h.ID, "score": h.Score})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"hits": out})
+	// typical: the median score of the query against the rows searched
+	// (rows), so a client can tell a hit that stands out from the closest
+	// of many unrelated ones. Nothing is cut here: the client decides.
+	writeJSON(w, http.StatusOK, map[string]any{"hits": out,
+		"typical": map[string]any{"median": typ.Median, "rows": typ.Rows}})
 }
 
 func (s *Server) verifyIndex(w http.ResponseWriter, r *http.Request, a *cheesedb.Agent) {

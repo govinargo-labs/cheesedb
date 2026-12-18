@@ -50,6 +50,7 @@ var llmSettings = map[string]string{
 	"embed_base_url": "EMBED_BASE_URL",
 	"embed_model":    "EMBED_MODEL",
 	"embed_api_key":  "EMBED_API_KEY",
+	"search_margin":  "SEARCH_MARGIN",
 }
 
 func newLLM() (*llm, error) {
@@ -116,7 +117,7 @@ func readConf(path string) (map[string]string, error) {
 		name, value, ok := strings.Cut(line, "=")
 		name = strings.TrimSpace(name)
 		if _, known := llmSettings[name]; !ok || !known {
-			return nil, fmt.Errorf("%s line %d: want one of base_url, model, api_key, thinking, embed_base_url, embed_model, embed_api_key = value", path, i+1)
+			return nil, fmt.Errorf("%s line %d: want one of base_url, model, api_key, thinking, embed_base_url, embed_model, embed_api_key, search_margin = value", path, i+1)
 		}
 		conf[name] = strings.TrimSpace(value)
 	}
@@ -190,18 +191,18 @@ func (c *llm) chat(system, user string) (string, error) {
 
 // chatJSON asks for JSON and decodes it into v. Models sometimes wrap JSON
 // in ``` fences or add a sentence around it, so this takes the outermost
-// {...} from the reply.
-func (c *llm) chatJSON(system, user string, v any) error {
+// {...} from the reply. shape is the expected format, named in its errors.
+func (c *llm) chatJSON(system, user, shape string, v any) error {
 	reply, err := c.chat(system, user)
 	if err != nil {
 		return err
 	}
 	start, end := strings.Index(reply, "{"), strings.LastIndex(reply, "}")
 	if start < 0 || end < start {
-		return fmt.Errorf("LLM did not return JSON: %.300s", reply)
+		return fmt.Errorf("LLM did not return JSON: %.300s. Expected: %s", reply, shape)
 	}
 	if err := json.Unmarshal([]byte(reply[start:end+1]), v); err != nil {
-		return fmt.Errorf("LLM returned invalid JSON (%v): %.300s", err, reply)
+		return fmt.Errorf("LLM returned invalid JSON (%v): %.300s. Expected: %s", err, reply, shape)
 	}
 	return nil
 }

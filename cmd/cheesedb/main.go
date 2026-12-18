@@ -127,6 +127,8 @@ Looking
 
 Search by meaning (needs an embedding model in <home>/llm.conf; see embed.go)
   cheesedb search <agent> "<question>" [k]    the k memories closest in meaning (default 10)
+                                              that stand out from the rest; --all shows
+                                              them even when none does (search_margin)
   cheesedb embed <agent>                      make every live memory searchable (again);
                                               after that, remember does it for each new one
   cheesedb index <agent> [drop <name>]        list the agent's indexes, or drop one

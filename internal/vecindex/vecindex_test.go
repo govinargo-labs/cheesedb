@@ -173,6 +173,35 @@ func TestSlackBound(t *testing.T) {
 	}
 }
 
+// TestDotAnyLength: dot and dot8 add their four running totals and the last
+// 0 to 3 numbers correctly, at every length. Each is compared with the same
+// sum done in float64, within roundOff (scaled by the size of the products
+// for dot8, whose codes go up to 127).
+func TestDotAnyLength(t *testing.T) {
+	rng := rand.New(rand.NewPCG(9, 10))
+	for _, n := range []int{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 63, 767, 768, 769, MaxDims} {
+		for range 20 {
+			a, b, c := make([]float32, n), make([]float32, n), make([]int8, n)
+			if n > 0 {
+				a, b = randVec(rng, n), randVec(rng, n)
+			}
+			var want, want8, size8 float64
+			for i := range n {
+				c[i] = int8(rng.IntN(255) - 127)
+				want += float64(a[i]) * float64(b[i])
+				want8 += float64(a[i]) * float64(c[i])
+				size8 += math.Abs(float64(a[i]) * float64(c[i]))
+			}
+			if got := float64(dot(a, b)); math.Abs(got-want) > float64(roundOff(n)) {
+				t.Fatalf("length %d: dot = %v, want %v", n, got, want)
+			}
+			if got := float64(dot8(a, c)); math.Abs(got-want8) > float64(roundOff(n))*size8 {
+				t.Fatalf("length %d: dot8 = %v, want %v", n, got, want8)
+			}
+		}
+	}
+}
+
 // TestNearTies: vectors so close together that the one-byte copies cannot
 // tell them apart. Search must then score them exactly and still give the
 // reference answer, order and ties included.
@@ -410,5 +439,82 @@ func BenchmarkSearchKeep(b *testing.B) {
 				}
 			}
 		})
+	}
+}
+
+// TestSearchTypical checks the typical score: it counts exactly the rows a
+// search could return, its median is close to the true median of their
+// precise scores (exactly a median of the quick scores while the index is
+// small enough to use every row; a sample above typicalSample rows), it is
+// the same for the same search, and SearchTypical returns Search's hits.
+func TestSearchTypical(t *testing.T) {
+	const dims = 32
+	for _, n := range []int{1, 2, 101, 3 * typicalSample} {
+		rng := rand.New(rand.NewPCG(uint64(n), 9))
+		x := New(dims)
+		byRec := map[uint64][]float32{}
+		for i := range n {
+			v := randVec(rng, dims)
+			x.Put(uint64(i+1), uint64(i+1), v)
+			byRec[uint64(i+1)] = v
+		}
+		for _, every := range []uint64{1, 3, uint64(n) + 1} { // keep all, every 3rd, none
+			keep := func(t uint64) bool { return t%every == 0 }
+			q := randVec(rng, dims)
+			hits, typ, err := x.SearchTypical(q, 5, exactFrom(byRec), keep)
+			if err != nil {
+				t.Fatal(err)
+			}
+			plain, _ := x.Search(q, 5, exactFrom(byRec), keep)
+			if !slices.Equal(hits, plain) {
+				t.Fatalf("n %d: SearchTypical hits %v, Search %v", n, hits, plain)
+			}
+			var scores []float32
+			for tg, v := range byRec {
+				if keep(tg) {
+					scores = append(scores, dot(q, v))
+				}
+			}
+			if typ.Rows != len(scores) {
+				t.Fatalf("n %d, keep every %d: Rows %d, want %d", n, every, typ.Rows, len(scores))
+			}
+			if len(scores) == 0 {
+				if typ.Median != 0 {
+					t.Fatalf("n %d: nothing kept, Median %v, want 0", n, typ.Median)
+				}
+				continue
+			}
+			// The quick scores are off by at most the largest slack; a
+			// sample of 4,096 rows moves the median by a few hundredths
+			// at most for these spread-out random vectors.
+			tol := float64(slices.Max(x.slack) + roundOff(dims))
+			if len(scores) > typicalSample {
+				tol += 0.03
+			}
+			if want := median(scores); math.Abs(float64(typ.Median-want)) > tol {
+				t.Fatalf("n %d, keep every %d: Median %v, true median %v (tolerance %v)", n, every, typ.Median, want, tol)
+			}
+			_, again, _ := x.SearchTypical(q, 5, exactFrom(byRec), keep)
+			if again != typ {
+				t.Fatalf("n %d: the same search gave %v, then %v", n, typ, again)
+			}
+		}
+	}
+}
+
+func TestMedian(t *testing.T) {
+	for _, c := range []struct {
+		in   []float32
+		want float32
+	}{
+		{nil, 0},
+		{[]float32{0.4}, 0.4},
+		{[]float32{0.5, 0.1}, 0.3},
+		{[]float32{0.9, 0.1, 0.5}, 0.5},
+		{[]float32{0.4, 0.1, 0.3, 0.2}, 0.25},
+	} {
+		if got := median(slices.Clone(c.in)); math.Abs(float64(got-c.want)) > 1e-6 {
+			t.Errorf("median(%v) = %v, want %v", c.in, got, c.want)
+		}
 	}
 }

@@ -65,3 +65,10 @@ compare/graphiti/run.sh
 
 Without `LLM_URL` the chat model is `qwen2.5:7b` from Ollama. The run writes
 only to new temporary folders, removed at the end, and to `results/`.
+
+## Retraction
+
+The correction case (a source was wrong, here is the correction) is
+[`retract.sh`](retract.sh); see "Retraction" in the [comparison
+README](../README.md) for what it checks and the results. Raw output:
+[`results/retract.txt`](results/retract.txt).

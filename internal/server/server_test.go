@@ -406,6 +406,10 @@ func TestSearch(t *testing.T) {
 	if len(hits) != 1 || hits[0].(map[string]any)["id"] != float64(2) {
 		t.Fatalf("hits %v", hits)
 	}
+	// Two rows: the median of their scores (about 0.10 and 0.99).
+	if typ, _ := r.body["typical"].(map[string]any); typ == nil || typ["rows"] != float64(2) || typ["median"].(float64) < 0.4 || typ["median"].(float64) > 0.7 {
+		t.Fatalf("typical %v", r.body["typical"])
+	}
 	r = e.ok(e.req("GET", "/v1/indexes", tok, ""))
 	idx := r.body["indexes"].([]any)[0].(map[string]any)
 	if idx["name"] != "v" || idx["vectors"] != float64(2) || idx["label"] != "toy" {

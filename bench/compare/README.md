@@ -91,6 +91,43 @@ right memory come back for a question) was not measured.
 Each folder has a README with the exact commands, the script, and
 `results/` with the raw output of the run the numbers come from.
 
+## Retraction: a source was wrong, here is the correction
+
+Deleting a source tests the plumbing. The common case is a correction:
+source B ("The satay sauce is peanut-free") turns out to be wrong, and
+correction D arrives ("The cook says the satay sauce contains peanuts").
+Each tool gets D its own way:
+
+- cheesedb: `RecallWith(B, Fair, Untrusted, Cause: D)` (the text is kept for
+  audit), then the program writes the new conclusion on the allergy and D.
+- Graphiti and mem0: D is added as new input; their LLM decides what it
+  invalidates or changes. Neither has a retract call.
+
+| | cheesedb | Graphiti (3 runs) | mem0 (3 runs) |
+|---|---|---|---|
+| Wrong claim no longer valid | yes | 3 of 3, but in 2 runs it was marked invalid before D arrived, not because of it | 0 of 3 |
+| Conclusion built on B no longer valid | yes | 1 of 3 | 0 of 3 |
+| Correction stored | yes | 3 of 3 | 0 of 3 (the LLM stored nothing from D) |
+| Allergy kept | yes | 3 of 3 | 3 of 3 |
+| Says why a claim was dropped | yes: B names D as its cause | no: when, not why | no |
+
+Chat model `Qwen4-35B-A3B-MLX-4bit` for Graphiti and mem0. In every mem0 run
+the LLM stored nothing from B, so the script stored B word for word (as the
+conclusion is) to test what D does. No tool, cheesedb included, writes the
+new conclusion: the program does. Cognee and LangMem were not run for this
+case. Raw output: `<tool>/results/retract.txt`.
+
+```sh
+compare/cheesedb/retract.sh                 # needs Ollama (nomic-embed-text)
+compare/graphiti/retract.sh                 # + Docker, the LLM_* settings below
+compare/mem0/retract.sh                     # RUNS=n changes the 3 runs
+```
+
+The model server must return the answer in the message `content`. A server
+that moves a structured answer into a separate reasoning field (LM Studio
+with "separate reasoning content" on, for this model) makes both tools fail
+with an empty response.
+
 ## Try it yourself
 
 There are two ways, both run from `bench/`:

@@ -13,6 +13,10 @@ package main
 //	                                 but only when embed_base_url is not set,
 //	                                 so a key is never sent to a server it
 //	                                 was not given for
+//	search_margin   SEARCH_MARGIN    how far above the typical score a result
+//	                                 must be to be shown (tools.DefaultMargin,
+//	                                 0.10); it depends on the model; 0 shows
+//	                                 the top results however poorly they match
 //
 // Every text sent here leaves this program: a local server (Ollama, LM
 // Studio) keeps memories on the machine, a hosted one does not.
@@ -24,6 +28,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -31,6 +36,7 @@ import (
 type embedder struct {
 	base, key, model string
 	client           *http.Client
+	margin           float32 // for tools.Host.Margin: 0 = default, below 0 = no cut
 }
 
 // newEmbedder reads the settings. It returns nil, and no error, when no
@@ -62,7 +68,26 @@ func newEmbedder() (*embedder, error) {
 		return nil, fmt.Errorf("embed_model is set, but no server: set embed_base_url (or base_url) in %s, or EMBED_BASE_URL",
 			filepath.Join(homeDir, "llm.conf"))
 	}
+	if e.margin, err = parseMargin(get("search_margin")); err != nil {
+		return nil, err
+	}
 	return e, nil
+}
+
+// parseMargin reads search_margin: "" for the default, 0 for no cut, or a
+// number above 0 and at most 1.
+func parseMargin(v string) (float32, error) {
+	if v == "" {
+		return 0, nil
+	}
+	m, err := strconv.ParseFloat(v, 32)
+	if err != nil || !(m >= 0 && m <= 1) { // written this way so NaN fails too
+		return 0, fmt.Errorf("search_margin must be a number from 0 to 1, for example search_margin = 0.1 (0 shows the top results however poorly they match), not %q", v)
+	}
+	if m == 0 {
+		return -1, nil
+	}
+	return float32(m), nil
 }
 
 func (e *embedder) Model() string { return e.model }

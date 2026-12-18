@@ -1,0 +1,49 @@
+CHEESEDB   retraction: source B was wrong, here is the correction · no LLM needed · search uses nomic-embed-text
+
+1  Add three sources, the memories learned from them, then the conclusion
+   ▶ AddLot("user message", "I'm allergic to peanuts")   ◀ id 1   (A)
+   ▶ AddLot("web page", "The satay sauce is peanut-free")   ◀ id 2   (B)
+   ▶ AddLot("doctor's note", "The patient is allergic to peanuts")   ◀ id 3   (C)
+   ▶ Remember("The user is allergic to peanuts", {A} or {C})   ◀ id 4
+   ▶ Remember("The satay sauce is peanut-free", {B})   ◀ id 5
+   ▶ Remember("The satay is safe for the user", {allergy AND sauce})   ◀ id 6
+
+2  Ask
+   ▶ Search("Is the satay safe for me to eat?")   ◀ 3 memories:
+       1. The satay is safe for the user   (from allergy + sauce)
+       2. The satay sauce is peanut-free   (from B)
+       3. The user is allergic to peanuts   (from A, C)
+
+3  A correction arrives: the cook says the sauce contains peanuts
+   ▶ AddLot("user message", "The cook says the satay sauce contains peanuts")   ◀ id 7   (D)
+   ▶ Remember("The satay sauce contains peanuts", {D})   ◀ id 8
+
+4  Retract B because of D (not erased: the history stays)
+   ▶ RecallWith(B, Fair, Untrusted, Cause: D)
+     ◀ removed [5 6]: the sauce and the conclusion built on it
+   ▶ Remember("The satay is NOT safe for the user", {allergy AND correction})   ◀ id 10
+   · The new conclusion is written by the program (or the model through MCP); cheesedb only stores it.
+
+5  Ask again
+   ▶ Search("Is the satay safe for me to eat?")   ◀ 3 memories:
+       1. The satay is NOT safe for the user   (from allergy + correction)
+       2. The satay sauce contains peanuts   (from D)
+       3. The user is allergic to peanuts   (from A, C)
+   ✓ The wrong claim (peanut-free) is no longer returned
+   ✓ The old conclusion "the satay is safe" is no longer returned
+   ✓ The corrected conclusion is returned
+   ✓ The allergy is kept (A and C back it)
+
+6  Can it say why the old claims were dropped?
+   ▶ Get(B)   ◀ Alive: false, RecalledBecause: 7 (D), Data: "The satay sauce is peanut-free"
+   ✓ B records the correction that retracted it, for good
+   ▶ Get(old conclusion)   ◀ Alive: false, RecalledBecause: 0, built on [4 5]
+   · The old conclusion does not name D itself: follow its legs (Trace) to the sauce, then B, which names D.
+   ▶ Get(new conclusion)   ◀ Alive: true, built on [4 8]
+   · Nothing links the new conclusion to the old one it replaces; both share the allergy, and D explains B.
+
+7  Is the history kept? (a retraction is not an erase)
+   ▶ read every file for "peanut-free"   ◀ found 2 times
+   ✓ B's wrong text is kept on disk for audit (Recall with Erase, or Compact, removes it)
+   ▶ Verify()   ◀ error: <nil> (hash chain intact)
+

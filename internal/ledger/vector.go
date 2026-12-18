@@ -69,6 +69,10 @@ type Hit struct {
 	Score float32 // cosine similarity, from -1 to 1
 }
 
+// Typical is how a query scores against every lot and memory a search
+// could return, not only the best ones (see SearchTypical).
+type Typical = vecindex.Typical
+
 // Embedding is one vector for EmbedBatch.
 type Embedding struct {
 	ID     ID
@@ -609,12 +613,22 @@ func (l *Ledger) Search(name string, query []float32, k int, places ...string) (
 // expired by now, so an expired item is gone from searches and lists at
 // once, before Expire records it.
 func (l *Ledger) SearchWhere(name string, query []float32, k int, f Filter, places ...string) ([]Hit, error) {
+	hits, _, err := l.SearchTypical(name, query, k, f, places...)
+	return hits, err
+}
+
+// SearchTypical is SearchWhere, also returning the Typical score: the median
+// quick score of a fixed sample of every lot and memory this search could
+// return, and how many there are. A caller can compare the hits with it to
+// drop those that do not stand out (the tools do). The engine only reports
+// the number; what counts as standing out is the caller's choice.
+func (l *Ledger) SearchTypical(name string, query []float32, k int, f Filter, places ...string) ([]Hit, Typical, error) {
 	if k < 1 {
-		return nil, fmt.Errorf("%w: k must be at least 1, got %d", ErrBadArgument, k)
+		return nil, Typical{}, fmt.Errorf("%w: k must be at least 1, got %d", ErrBadArgument, k)
 	}
 	in, err := l.keep(places, f)
 	if err != nil {
-		return nil, err
+		return nil, Typical{}, err
 	}
 	var keep func(target uint64) bool
 	if in != nil {
@@ -623,7 +637,7 @@ func (l *Ledger) SearchWhere(name string, query []float32, k int, f Filter, plac
 	for try := 1; ; try++ {
 		ix, err := l.loaded(name)
 		if err != nil {
-			return nil, err
+			return nil, Typical{}, err
 		}
 		ix.mu.RLock()
 		if ix.idx == nil {
@@ -632,14 +646,15 @@ func (l *Ledger) SearchWhere(name string, query []float32, k int, f Filter, plac
 		}
 		q, err := vecindex.Normalize(query, ix.dims)
 		var raw []vecindex.Hit
+		var typ Typical
 		if err == nil {
 			// Holding ix.mu (read) keeps every row's record unredacted:
 			// a vector leaves the index before its record is erased.
-			raw, err = ix.idx.Search(q, k, ix.readVector, keep)
+			raw, typ, err = ix.idx.SearchTypical(q, k, ix.readVector, keep)
 		}
 		ix.mu.RUnlock()
 		if err != nil {
-			return nil, err
+			return nil, Typical{}, err
 		}
 
 		// A Recall marks the dead in the state first and removes their
@@ -658,7 +673,7 @@ func (l *Ledger) SearchWhere(name string, query []float32, k int, f Filter, plac
 		// the write lock, so wait for that, then search again. A few tries
 		// are plenty: each one needs yet another Recall to land in between.
 		if len(hits) == len(raw) || len(raw) < k || try == 3 {
-			return hits, nil
+			return hits, typ, nil
 		}
 		l.write.Lock()
 		//lint:ignore SA2001 an empty critical section is the point: it waits for the Recall

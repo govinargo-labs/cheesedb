@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -62,7 +63,9 @@ func session(t *testing.T, open opener, lines ...string) []map[string]any {
 	return msgs
 }
 
-// toolText returns the text of a tools/call answer and whether it is an error.
+// toolText returns the text of a tools/call answer and whether it is an
+// error. The day each record was written is left out (see noDays), so the
+// tests do not depend on the date they run.
 func toolText(t *testing.T, m map[string]any) (string, bool) {
 	t.Helper()
 	r, ok := m["result"].(map[string]any)
@@ -70,8 +73,16 @@ func toolText(t *testing.T, m map[string]any) (string, bool) {
 		t.Fatalf("no result in %v", m)
 	}
 	c := r["content"].([]any)[0].(map[string]any)
-	return c["text"].(string), r["isError"].(bool)
+	return noDays(c["text"].(string)), r["isError"].(bool)
 }
+
+// dayRE matches the day the tools show for a record: " [YYYY-MM-DD]" after
+// an id in lists and search, ", written YYYY-MM-DD" in get. The tools
+// package tests that they are shown.
+var dayRE = regexp.MustCompile(` \[\d{4}-\d{2}-\d{2}\]|, written \d{4}-\d{2}-\d{2}`)
+
+// noDays returns s without the days the tools show.
+func noDays(s string) string { return dayRE.ReplaceAllString(s, "") }
 
 func callLine(id, tool, args string) string {
 	return `{"jsonrpc":"2.0","id":` + id + `,"method":"tools/call","params":{"name":"` + tool + `","arguments":` + args + `}}`

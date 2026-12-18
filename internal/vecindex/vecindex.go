@@ -235,9 +235,34 @@ func (x *Index) Remove(target uint64) (rec uint64, ok bool) {
 // The slack also covers the tiny rounding errors of float32 math in both
 // rounds (see roundOff).
 func (x *Index) Search(q []float32, k int, exact Exact, keep func(target uint64) bool) ([]Hit, error) {
+	hits, _, err := x.SearchTypical(q, k, exact, keep)
+	return hits, err
+}
+
+// Typical describes how the query scores against every row a search could
+// return, not only the best ones. A caller can then tell a result that
+// stands out from one that is merely the best of many poor matches: when
+// nothing in the index is about the query, the top k still exist, but
+// they score about as well as everything else.
+type Typical struct {
+	Median float32 // median quick score of a fixed sample of those rows
+	Rows   int     // how many rows the search could return (keep said yes)
+}
+
+// typicalSample is the most rows Typical.Median is taken from. A median of
+// 4,096 rows is within a few thousandths of the true one, and sorting them
+// costs well under a millisecond, also in an index of millions.
+const typicalSample = 4096
+
+// SearchTypical is Search, also returning the Typical score of the rows it
+// could return. The sample is every step-th such row in index order, so the
+// same index and query always give the same number. It uses the quick
+// scores of round 1, which are off by at most a row's slack: fine for a
+// median, and no extra reads from disk.
+func (x *Index) SearchTypical(q []float32, k int, exact Exact, keep func(target uint64) bool) ([]Hit, Typical, error) {
 	n := len(x.target)
 	if k <= 0 || n == 0 {
-		return nil, nil
+		return nil, Typical{}, nil
 	}
 	parts := 1
 	if n*x.dims >= parallelWork {
@@ -245,19 +270,25 @@ func (x *Index) Search(q []float32, k int, exact Exact, keep func(target uint64)
 	}
 	est := make([]float32, n)
 	sure := make([]topK, parts)
+	seen := make([]int, parts)
 	var wg sync.WaitGroup
 	for p := range parts {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			sure[p] = x.estimate(q, k, est, p*n/parts, (p+1)*n/parts, keep)
+			sure[p], seen[p] = x.estimate(q, k, est, p*n/parts, (p+1)*n/parts, keep)
 		}()
 	}
 	wg.Wait()
 	var all topK
-	for _, t := range sure {
+	var typ Typical
+	for p, t := range sure {
 		all = append(all, t...)
+		typ.Rows += seen[p]
 	}
+	step := max(1, (typ.Rows+typicalSample-1)/typicalSample)
+	sample := make([]float32, 0, min(typ.Rows, typicalSample))
+	visible := 0
 	all = all.sorted()
 	bar := float32(math.Inf(-1))
 	if len(all) >= k {
@@ -269,36 +300,58 @@ func (x *Index) Search(q []float32, k int, exact Exact, keep func(target uint64)
 		if keep != nil && !keep(x.target[r]) {
 			continue
 		}
+		if visible%step == 0 {
+			sample = append(sample, e)
+		}
+		visible++
 		if e+x.slack[r]+round < bar {
 			continue
 		}
 		v, err := exact(x.rec[r])
 		if err != nil {
-			return nil, err
+			return nil, Typical{}, err
 		}
 		if len(v) != x.dims {
-			return nil, fmt.Errorf("%w: record %d holds %d values, the index holds %d", ErrBadVector, x.rec[r], len(v), x.dims)
+			return nil, Typical{}, fmt.Errorf("%w: record %d holds %d values, the index holds %d", ErrBadVector, x.rec[r], len(v), x.dims)
 		}
 		best = best.offer(Hit{Target: x.target[r], Score: dot(q, v)}, k)
 	}
-	return best.sorted(), nil
+	typ.Median = median(sample)
+	return best.sorted(), typ, nil
+}
+
+// median returns the middle value of s (the mean of the two middle ones
+// when s has an even length), or 0 for an empty s. It sorts s.
+func median(s []float32) float32 {
+	if len(s) == 0 {
+		return 0
+	}
+	slices.Sort(s)
+	m := len(s) / 2
+	if len(s)%2 == 0 {
+		return (s[m-1] + s[m]) / 2
+	}
+	return s[m]
 }
 
 // estimate gives each row from "from" up to (not including) "to" a quick
 // score from its rounded copy and stores it in est. It returns the k best
-// scores those rows are certain to reach. Rows keep refuses are skipped,
-// so the bar comes only from rows that may be returned.
-func (x *Index) estimate(q []float32, k int, est []float32, from, to int, keep func(uint64) bool) topK {
+// scores those rows are certain to reach, and how many rows it scored.
+// Rows keep refuses are skipped, so the bar comes only from rows that may
+// be returned.
+func (x *Index) estimate(q []float32, k int, est []float32, from, to int, keep func(uint64) bool) (topK, int) {
 	t := make(topK, 0, min(k, to-from))
 	round := roundOff(x.dims)
+	seen := 0
 	for r := from; r < to; r++ {
 		if keep != nil && !keep(x.target[r]) {
 			continue
 		}
 		est[r] = x.scale[r] * dot8(q, x.codes[r*x.dims:(r+1)*x.dims])
 		t = t.offer(Hit{Target: x.target[r], Score: est[r] - x.slack[r] - round}, k)
+		seen++
 	}
-	return t
+	return t, seen
 }
 
 // roundOff is the most that float32 rounding can shift a sum of dims
@@ -308,22 +361,47 @@ func (x *Index) estimate(q []float32, k int, est []float32, from, to int, keep f
 // so the bound is doubled, plus a little extra to be safe.
 func roundOff(dims int) float32 { return float32(dims) * 3 / (1 << 24) }
 
+// dot8 and dot keep four running totals instead of one. With one total,
+// every addition waits for the one before it to finish; with four, the CPU
+// works on four at once (this is called "loop unrolling"). Go's compiler
+// does not do it by itself. The additions happen in a different order, so a
+// score can differ from a one-total loop in its last bits; roundOff still
+// covers that, because its bound holds for any order.
 func dot8(q []float32, c []int8) float32 {
-	c = c[:len(q)] // check the length once here, so Go skips the check inside the loop
-	var s float32
-	for i, v := range q {
-		s += v * float32(c[i])
+	c = c[:len(q)] // check the length once here; a shorter c stops the program
+	var s0, s1, s2, s3 float32
+	i := 0
+	for ; i+4 <= len(q); i += 4 {
+		// Cutting out exactly four first lets Go skip the length checks on
+		// the four reads below. Counting with i (rather than shortening q
+		// and c) lets Go see that c is as long as q, so c needs no check.
+		q4, c4 := q[i:i+4:i+4], c[i:i+4:i+4]
+		s0 += q4[0] * float32(c4[0])
+		s1 += q4[1] * float32(c4[1])
+		s2 += q4[2] * float32(c4[2])
+		s3 += q4[3] * float32(c4[3])
 	}
-	return s
+	for ; i < len(q); i++ { // the last 0 to 3 numbers
+		s0 += q[i] * float32(c[i])
+	}
+	return (s0 + s1) + (s2 + s3)
 }
 
 func dot(a, b []float32) float32 {
-	b = b[:len(a)] // check the length once here, so Go skips the check inside the loop
-	var s float32
-	for i, v := range a {
-		s += v * b[i]
+	b = b[:len(a)] // check the length once here; a shorter b stops the program
+	var s0, s1, s2, s3 float32
+	i := 0
+	for ; i+4 <= len(a); i += 4 {
+		a4, b4 := a[i:i+4:i+4], b[i:i+4:i+4]
+		s0 += a4[0] * b4[0]
+		s1 += a4[1] * b4[1]
+		s2 += a4[2] * b4[2]
+		s3 += a4[3] * b4[3]
 	}
-	return s
+	for ; i < len(a); i++ { // the last 0 to 3 numbers
+		s0 += a[i] * b[i]
+	}
+	return (s0 + s1) + (s2 + s3)
 }
 
 // better decides the result order: higher score first, then lower target id.

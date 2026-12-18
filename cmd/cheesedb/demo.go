@@ -84,7 +84,7 @@ func demo() error {
 	}
 	for _, f := range facts {
 		if f.err != nil {
-			fmt.Printf("    %s %s\n", red("refused by cheesedb:"), clip(f.text, 70))
+			fmt.Printf("    %s %s\n", red("not stored:"), clip(f.text, 70))
 			continue
 		}
 		fmt.Printf("    %s %s %s\n", dim(fmt.Sprintf("[%d]", f.id)), pad(clip(f.text, 66), 66),

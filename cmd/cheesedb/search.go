@@ -300,6 +300,8 @@ func learnCommand(args []string) error {
 
 // searchCommand: cheesedb search <agent> "<question>" [k]
 func searchCommand(args []string) error {
+	all := slices.Contains(args, "--all")
+	args = slices.DeleteFunc(args, func(s string) bool { return s == "--all" })
 	h, limit, err := searchArgs("search", args)
 	if err != nil {
 		return err
@@ -309,6 +311,9 @@ func searchCommand(args []string) error {
 		return err
 	}
 	fa["query"], fa["limit"] = args[1], limit
+	if all {
+		fa["all"] = true
+	}
 	in, _ := json.Marshal(fa)
 	out, err := tools.Call(h, "search", in)
 	if err == nil {

@@ -48,3 +48,10 @@ compare/cheesedb/run.sh
 
 It writes only to a new temporary folder, removed at the end, and to
 `results/`.
+
+## Retraction
+
+The correction case (a source was wrong, here is the correction) is
+[`retract.sh`](retract.sh); see "Retraction" in the [comparison
+README](../README.md) for what it checks and the results. Raw output:
+[`results/retract.txt`](results/retract.txt).
