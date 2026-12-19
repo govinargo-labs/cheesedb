@@ -1,0 +1,299 @@
+name: binaries
+
+# When a release is published, builds the cheesedb program for macOS and
+# Linux (arm64 and amd64), attaches the archives and a checksums file to
+# that release, and updates the Homebrew formula in govinargo-labs/homebrew-tap
+# so that
+#   brew install govinargo-labs/tap/cheesedb
+# installs this version. Only releases made after this file was added to
+# main run it (a release reads the workflow from its own commit).
+#
+# To run it by hand: Actions > binaries > Run workflow, and in "Use workflow
+# from" pick the release TAG (not a branch). The run builds that tag.
+#
+# Safety, in short:
+#   - The release must be a tag of the form vX.Y.Z (or vX.Y.Z-suffix), and its
+#     commit must already be on main. Otherwise the run stops before it
+#     builds anything. Every job uses the exact commit the run started on,
+#     never a tag name looked up again later.
+#   - No job that builds or reads release files holds a secret. The one
+#     secret, TAP_REPO_TOKEN, is used only in the last job, which runs no
+#     code from this repository: it only copies a finished formula.
+#   - TAP_REPO_TOKEN is a fine-grained token limited to the homebrew-tap
+#     repository, "Contents: Read and write". It is stored in the environment
+#     "homebrew-tap" (never as a plain repository secret). That environment
+#     must accept only release tags (v*) and needs an approval before the job
+#     runs, so a pull request, a fork or a branch gets nothing. Create the
+#     environment BEFORE the first release: GitHub makes a missing one with no
+#     protection at all. The token expires; renew it before then.
+#   - Tags v* are protected by a repository ruleset: only an admin can create,
+#     move or delete one. That matters because a run reads this file from
+#     its own tag's commit, so the "commit is on main" check below is only
+#     as strong as who may make tags. Before approving the tap job, check
+#     that the run's commit is on main.
+#   - The formula job checks that the release files carry a provenance
+#     signature made by this workflow, so files swapped on the release
+#     are refused.
+#   - Actions are pinned to full commit SHAs (the tag is in the comment).
+#
+# If an upload stops halfway: the release is "complete" only once
+# checksums.txt is on it (it is uploaded last). A re-run replaces a
+# half-uploaded set; a release that is complete is never changed.
+#
+# Windows is not built: it is not supported yet.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One run per tag at a time. The tap job has its own, wider lock.
+concurrency:
+  group: binaries-${{ github.ref }}
+  cancel-in-progress: false   # never stop an upload or a push halfway
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write       # lets the provenance step sign the archives
+      attestations: write
+    outputs:
+      tag: ${{ steps.v.outputs.tag }}
+      plain: ${{ steps.v.outputs.plain }}
+    steps:
+      # The run must be on a tag, and the tag must be vX.Y.Z or vX.Y.Z-suffix
+      # on one line. bash's =~ matches the whole string.
+      - name: Check the tag
+        id: v
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -eu
+          if [ "$REF_TYPE" != tag ]; then
+            echo "run this on a release tag, not a branch (pick the tag in 'Use workflow from')" >&2
+            exit 1
+          fi
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
+            echo "not a release tag: expected the form v0.8.0 or v0.8.0-rc1" >&2
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          case "$TAG" in
+            *-*) echo "plain=false" >> "$GITHUB_OUTPUT" ;;
+            *)   echo "plain=true" >> "$GITHUB_OUTPUT" ;;
+          esac
+
+      # The commit the run started on, with all its history, so the next
+      # step can check that it is part of main.
+      - name: Checkout this commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check the commit is on main
+        run: |
+          set -eu
+          git fetch --no-tags origin main
+          if ! git merge-base --is-ancestor HEAD FETCH_HEAD; then
+            echo "this commit is not on main: merge it first, then release" >&2
+            exit 1
+          fi
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Build the archives
+        env:
+          TAG: ${{ steps.v.outputs.tag }}
+        run: |
+          set -eu
+          sh scripts/package-release.sh "$TAG" dist
+          test "$(ls dist/*.tar.gz | wc -l)" -eq 4
+          (cd dist && sha256sum -c checksums.txt)
+
+      - name: Sign where these archives came from (provenance)
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*.tar.gz
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  attach:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write   # only to attach files to the release
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+
+      # checksums.txt goes up last and marks the release complete. If it is
+      # already there, nothing is touched (a re-run must not swap files that
+      # people may have downloaded). If it is not, any half-uploaded files
+      # are replaced.
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.build.outputs.tag }}
+        run: |
+          set -eu
+          # Assigned first, so a failed lookup stops the step (a failure
+          # inside a pipe would look like "no checksums.txt yet").
+          info=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,assets \
+            --jq '[.isDraft, (.assets[].name)] | @tsv' | tr '\t' '\n')
+          if printf '%s\n' "$info" | head -n 1 | grep -qx true; then
+            echo "$TAG is a draft: publish it first" >&2
+            exit 1
+          fi
+          if printf '%s\n' "$info" | grep -qx checksums.txt; then
+            echo "$TAG already has checksums.txt: leaving its files as they are"
+            exit 0
+          fi
+          gh release upload "$TAG" dist/*.tar.gz --clobber --repo "$GITHUB_REPOSITORY"
+          gh release upload "$TAG" dist/checksums.txt --clobber --repo "$GITHUB_REPOSITORY"
+
+  # Writes the formula from the files people will actually download (the
+  # release's own), so it always matches them, even after a re-run. No secret
+  # here, and the commit is the one checked in the build job.
+  formula:
+    needs: [build, attach]
+    if: ${{ needs.build.outputs.plain == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      attestations: read
+    steps:
+      - name: Checkout this commit (for the script)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Download the release files and check them
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.build.outputs.tag }}
+        run: |
+          set -eu
+          mkdir release
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir release \
+            --pattern 'cheesedb_*.tar.gz' --pattern checksums.txt
+          test "$(ls release/*.tar.gz | wc -l)" -eq 4
+          (cd release && sha256sum -c checksums.txt)
+          # The files must be the ones the build job signed: matching their
+          # own checksums.txt is not enough, since someone with write access
+          # could replace all of them.
+          for f in release/*.tar.gz; do
+            gh attestation verify "$f" --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/binaries.yml" \
+              --source-ref "$GITHUB_REF"
+          done
+
+      - name: Write the formula
+        env:
+          TAG: ${{ needs.build.outputs.tag }}
+        run: |
+          set -eu
+          mkdir formula
+          sh scripts/brew-formula.sh "$TAG" release/checksums.txt > formula/cheesedb.rb
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: formula
+          path: formula/cheesedb.rb
+          if-no-files-found: error
+
+  # The only job with the token. It runs no code from this repository: it
+  # copies the finished formula into the tap and pushes it. Only one at a
+  # time, and it never replaces a newer version with an older one.
+  tap:
+    needs: [build, formula]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: homebrew-tap
+    concurrency:
+      group: homebrew-tap
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: formula
+          path: formula
+
+      # The tap is public, so it is cloned without the token. The token is
+      # used only in the push step below.
+      - name: Checkout the tap
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: govinargo-labs/homebrew-tap
+          ref: main
+          path: tap
+          persist-credentials: false
+
+      - name: Put the formula in the tap and push it
+        env:
+          TAP_TOKEN: ${{ secrets.TAP_REPO_TOKEN }}
+          TAG: ${{ needs.build.outputs.tag }}
+        run: |
+          set -eu
+          if [ -z "$TAP_TOKEN" ]; then
+            echo "TAP_REPO_TOKEN is not set in the homebrew-tap environment" >&2
+            exit 1
+          fi
+          auth=$(printf 'x-access-token:%s' "$TAP_TOKEN" | base64 | tr -d '\n')
+          echo "::add-mask::$auth"
+          git_auth() { git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" "$@"; }
+
+          cd tap
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          mkdir -p Formula
+
+          for attempt in 1 2 3; do
+            if ! git_auth fetch origin main; then
+              echo "fetch failed (attempt $attempt), trying again" >&2
+              sleep 5
+              continue
+            fi
+            git reset --hard FETCH_HEAD
+
+            # Never go back to an older version.
+            old=$(sed -n 's|.*/releases/download/v\([0-9][0-9.]*\)/.*|\1|p' Formula/cheesedb.rb 2>/dev/null | head -n 1)
+            new=${TAG#v}
+            if [ -n "$old" ] && [ "$(printf '%s\n%s\n' "$old" "$new" | sort -V | tail -n 1)" != "$new" ]; then
+              echo "::notice::the tap already has $old, which is newer than $new: not replacing it"
+              exit 0
+            fi
+
+            cp ../formula/cheesedb.rb Formula/cheesedb.rb
+            git add Formula/cheesedb.rb
+            if git diff --cached --quiet; then
+              echo "the tap already has the formula for $TAG: nothing to push"
+              exit 0
+            fi
+            git commit -m "cheesedb $TAG"
+            if git_auth push origin HEAD:main; then
+              echo "pushed the formula for $TAG"
+              exit 0
+            fi
+            echo "push failed (attempt $attempt), trying again" >&2
+          done
+          exit 1
