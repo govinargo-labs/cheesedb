@@ -107,7 +107,7 @@ go install github.com/govinargo-labs/cheesedb/cmd/cheesedb@latest  # the command
 
 Requires Go 1.26.11 or newer. Developed and tested on macOS; Linux runs the same tests in CI. Windows is not supported yet.
 
-For Python, install the [Python client](#use-from-python) (preview, not on PyPI yet). It talks to a running `cheesedb serve`, so you need the server too.
+For Python, install the released [Python client](#use-from-python) from PyPI. It talks to a running `cheesedb serve`, so you need the server too.
 
 ## Quick start
 
@@ -354,7 +354,7 @@ Things to know before you rely on it:
 
 ## Use from Python
 
-The [Python client](https://github.com/govinargo-labs/cheesedb-python) (preview) lets Python code use cheesedb. It is a client, not a second implementation: your code sends requests to a running `cheesedb serve`, which keeps the ledger. It needs Python 3.8 or newer and has no dependencies. It is not on PyPI yet, so install it from its repository.
+The [Python client](https://github.com/govinargo-labs/cheesedb-python) is available on [PyPI](https://pypi.org/project/cheesedb/). It is a client, not a second implementation: your code sends requests to a running `cheesedb serve`, which keeps the ledger. It needs Python 3.8 or newer and has no dependencies.
 
 **1. Start the server** (needs Go; or use the Docker image). `--init` prints the admin token once, so copy it:
 
@@ -364,10 +364,10 @@ cheesedb serve --admin-key ~/.cheesedb/admin.key --init     # run once; prints t
 cheesedb serve --admin-key ~/.cheesedb/admin.key            # leave this running
 ```
 
-**2. Install the client:**
+**2. Install the client** (Python 3.8 or newer):
 
 ```
-pip install git+https://github.com/govinargo-labs/cheesedb-python.git
+pip install cheesedb
 ```
 
 **3. Use it.** The peanut story again, in Python:
