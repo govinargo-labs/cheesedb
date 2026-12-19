@@ -2,7 +2,6 @@ package logfile
 
 import (
 	"bufio"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -29,6 +28,11 @@ import (
 // A crash before step 3 leaves a .tmp file, which Open removes; the
 // original segment is untouched. Seals stay valid: the first id, last id
 // and last chain hash do not change.
+//
+// Windows cannot rename over a file that is open, so there steps 3 to 5
+// run as: close the open segment, rename, reopen, all under the write
+// lock (replace_windows.go). The rename is the same atomic step, so the
+// crash argument above holds unchanged.
 
 // Redact erases the content of the given records and returns once the
 // rewritten segments are on disk. Records that are already redacted, and
@@ -150,44 +154,26 @@ func (l *Log) rewriteSegment(n int, erase map[uint64]bool) error {
 		os.Remove(tmp)
 		return err
 	}
-	if err := os.Rename(tmp, path); err != nil {
-		os.Remove(tmp)
-		return err
-	}
-
-	// The new segment is in place. From here a failure leaves the files
-	// correct but this Log's view of them stale, so the log stops taking
-	// writes until reopened (as after any failed write).
-	fail := func(err error) error {
-		l.broken = fmt.Errorf("%w: after redacting segment %d: %v", ErrBroken, n, err)
-		return l.broken
-	}
-	if err := syncDir(l.dir); err != nil {
-		return fail(err)
-	}
 	flag := os.O_RDONLY
 	if active {
 		flag = os.O_RDWR | os.O_APPEND
 	}
-	nf, err := os.OpenFile(path, flag, 0)
-	if err != nil {
-		return fail(err)
-	}
-
-	// Swap under the write lock: readers hold the read lock through their
-	// reads, so none is using the old file or the old offsets now.
 	first := l.firstID(n)
-	l.mu.Lock()
-	l.segs[n-1] = nf
-	copy(l.offsets[first-1:], newOffs)
-	l.mu.Unlock()
-	if active {
-		l.size = written
-	}
-	if err := old.Close(); err != nil && !errors.Is(err, os.ErrClosed) {
-		return fail(err)
-	}
-	return nil
+	return l.replaceSegment(n, tmp, flag, func() {
+		copy(l.offsets[first-1:], newOffs)
+		if active {
+			l.size = written
+		}
+	})
+}
+
+// failRedact marks the log broken after the new segment is in place (or
+// the old one could not be put back): the files are correct but this
+// Log's view of them is stale, so the log stops taking writes until
+// reopened, as after any failed write.
+func (l *Log) failRedact(n int, err error) error {
+	l.broken = fmt.Errorf("%w: after redacting segment %d: %v", ErrBroken, n, err)
+	return l.broken
 }
 
 // firstID returns the id of segment n's first record. Offsets are in id
