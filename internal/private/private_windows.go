@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"unsafe"
@@ -177,7 +178,7 @@ func Check(path string) error {
 	if err != nil {
 		return &os.PathError{Op: "check", Path: path, Err: err}
 	}
-	sid, err := userSID()
+	sid, err := sddlSID()
 	if err != nil {
 		return err
 	}
@@ -191,6 +192,27 @@ func Check(path string) error {
 		}
 	}
 	return nil
+}
+
+// sddlSID returns this user's id as Windows writes it in an access list.
+// That is not always the S-1-5-... form: some accounts get a short alias,
+// such as LA for the built-in Administrator. So it is read back from the
+// descriptor this package sets.
+func sddlSID() (string, error) {
+	sd, err := descriptor(false)
+	if err != nil {
+		return "", err
+	}
+	defer syscall.LocalFree(syscall.Handle(sd))
+	sddl, err := toSDDL(sd)
+	if err != nil {
+		return "", err
+	}
+	_, sid, ok := strings.Cut(sddl, ";;;")
+	if !ok {
+		return "", fmt.Errorf("unexpected access list %s", sddl)
+	}
+	return strings.TrimSuffix(sid, ")"), nil
 }
 
 // accessList returns path's access list in SDDL, such as
@@ -210,9 +232,15 @@ func accessList(path string) (string, error) {
 		uintptr(unsafe.Pointer(&buf[0])), uintptr(need), uintptr(unsafe.Pointer(&need))); r == 0 {
 		return "", e
 	}
+	sddl, err := toSDDL(uintptr(unsafe.Pointer(&buf[0])))
+	runtime.KeepAlive(buf) // only a uintptr points at it during the call
+	return sddl, err
+}
+
+// toSDDL writes the access list of the security descriptor sd as text.
+func toSDDL(sd uintptr) (string, error) {
 	var s *uint16
-	if r, _, e := procToSDDL.Call(uintptr(unsafe.Pointer(&buf[0])), 1, daclInformation,
-		uintptr(unsafe.Pointer(&s)), 0); r == 0 {
+	if r, _, e := procToSDDL.Call(sd, 1, daclInformation, uintptr(unsafe.Pointer(&s)), 0); r == 0 {
 		return "", e
 	}
 	defer syscall.LocalFree(syscall.Handle(unsafe.Pointer(s)))
