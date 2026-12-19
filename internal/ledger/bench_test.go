@@ -90,6 +90,11 @@ func benchDir(b *testing.B, name string) string {
 
 // writeDataset writes the benchgen workload of size memories into dir.
 func writeDataset(b *testing.B, dir string, size int) {
+	writeBenchOps(b, dir, benchgen.Dataset(size))
+}
+
+func writeBenchOps(b *testing.B, dir string, ops []benchgen.Op) {
+	b.Helper()
 	raw, _, err := logfile.Open(dir, logfile.Options{}, nil)
 	if err != nil {
 		b.Fatal(err)
@@ -104,7 +109,7 @@ func writeDataset(b *testing.B, dir string, size int) {
 		}
 		batch, bytes = batch[:0], 0
 	}
-	for _, op := range benchgen.Dataset(size) {
+	for _, op := range ops {
 		e := logfile.Entry{Type: record.TypeLot, Structure: encodeLot(place{}, benchgen.SourceType), Data: benchgen.Content}
 		if !op.Lot {
 			e = logfile.Entry{Type: record.TypeMemory, Structure: encodeMemory(place{}, RoleMemory, toLegs(op.Legs)), Data: benchgen.Content}
@@ -381,6 +386,79 @@ func BenchmarkRecallLarge(b *testing.B) {
 			}
 		}
 	})
+}
+
+// BenchmarkErase measures the durable Erase recall and segment rewrite on
+// the same 10k-memory background workload with two known cascade sizes.
+func BenchmarkErase(b *testing.B) {
+	for _, width := range []int{10, 5000} {
+		b.Run(fmt.Sprintf("10k-background/removes-%d", 2*width), func(b *testing.B) {
+			dir, target := rewriteFixture(b, 10_000, width)
+			benchmarkRewrite(b, dir, 2*width, func(l *Ledger) (int, error) {
+				removed, err := l.Recall(target, Fair, Erase)
+				return len(removed), err
+			})
+		})
+	}
+}
+
+// BenchmarkCompact measures a log with half its memories dead but still
+// holding content. The earlier Untrusted recall is not part of the timing.
+func BenchmarkCompact(b *testing.B) {
+	for _, size := range []int{10_000, 100_000} {
+		b.Run(sizeName(size), func(b *testing.B) {
+			dir, target := rewriteFixture(b, size/2, size/4)
+			l := openBench(b, dir)
+			removed, err := l.Recall(target, Fair, Untrusted)
+			if err != nil || len(removed) != size/2 {
+				b.Fatalf("fixture recall removed %d memories, err %v; want %d", len(removed), err, size/2)
+			}
+			if err := closeNoSnapshot(l); err != nil {
+				b.Fatal(err)
+			}
+			// Compact counts the recalled lot as well as the dead memories.
+			benchmarkRewrite(b, dir, size/2+1, (*Ledger).Compact)
+		})
+	}
+}
+
+// rewriteFixture puts the deterministic cascade after the shared dataset.
+// Batched writes avoid one fsync per record during benchmark setup.
+func rewriteFixture(b *testing.B, background, width int) (string, ID) {
+	b.Helper()
+	dir := filepath.Join(b.TempDir(), "fixture")
+	ops := benchgen.Dataset(background)
+	target := ID(len(ops)) + 1
+	writeBenchOps(b, dir, append(ops, benchgen.Probe(uint64(target), width)...))
+	return dir, target
+}
+
+// Each operation mutates the log. Restore a fresh working directory for
+// every iteration and measure only the operation, not copying or opening.
+func benchmarkRewrite(b *testing.B, fixture string, want int, rewrite func(*Ledger) (int, error)) {
+	b.Helper()
+	dir := filepath.Join(b.TempDir(), "work")
+	b.ReportAllocs()
+	for b.Loop() {
+		b.StopTimer()
+		if err := os.CopyFS(dir, os.DirFS(fixture)); err != nil {
+			b.Fatal(err)
+		}
+		l := openBench(b, dir)
+		b.StartTimer()
+		got, err := rewrite(l)
+		b.StopTimer()
+		if closeErr := closeNoSnapshot(l); closeErr != nil {
+			b.Fatal(closeErr)
+		}
+		if err != nil || got != want {
+			b.Fatalf("rewrite returned %d, err %v; want %d", got, err, want)
+		}
+		if err := os.RemoveAll(dir); err != nil {
+			b.Fatal(err)
+		}
+		b.StartTimer()
+	}
 }
 
 func addProbeToState(b *testing.B, s *state, width int) ID {
