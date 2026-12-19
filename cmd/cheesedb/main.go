@@ -87,6 +87,7 @@ import (
 	"time"
 
 	"github.com/govinargo-labs/cheesedb"
+	"github.com/govinargo-labs/cheesedb/internal/private"
 	"github.com/govinargo-labs/cheesedb/internal/tools"
 )
 
@@ -97,7 +98,7 @@ var homeDir, dataDir, tokenDir, demoDir string
 // folder, not the ones above it, so the first `agent create` or `demo` needs
 // this.
 func makeHome() error {
-	return os.MkdirAll(homeDir, 0o700)
+	return private.MkdirAll(homeDir)
 }
 
 const usage = `cheesedb: try cheesedb from the command line.
@@ -574,10 +575,10 @@ func create(dir, name string) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(tokenDir, 0o700); err != nil {
+	if err := private.MkdirAll(tokenDir); err != nil {
 		return err
 	}
-	if err := os.WriteFile(tokenPath(name), []byte(tok.String()), 0o600); err != nil {
+	if err := private.WriteFile(tokenPath(name), []byte(tok.String())); err != nil {
 		return err
 	}
 	fmt.Printf("created %q; token saved in %s\n", name, tokenPath(name))

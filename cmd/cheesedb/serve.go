@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/govinargo-labs/cheesedb"
+	"github.com/govinargo-labs/cheesedb/internal/private"
 	"github.com/govinargo-labs/cheesedb/internal/server"
 )
 
@@ -112,11 +113,11 @@ func initAdminKey(path string, out io.Writer) error {
 	tok := hex.EncodeToString(b[:])
 	key := server.AdminKeyOf(tok)
 	// The folder may not exist yet, e.g. a fresh CHEESEDB_DIR.
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	if err := private.MkdirAll(filepath.Dir(path)); err != nil {
 		return err
 	}
 	// O_EXCL: never overwrite a key that a running setup may depend on.
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	f, err := private.CreateNew(path)
 	if err != nil {
 		return err
 	}
@@ -345,12 +346,14 @@ func listenUnix(path string) (net.Listener, error) {
 		}
 	}
 	if runtime.GOOS == "windows" {
-		// File modes do not guard sockets on Windows.
+		// Windows cannot link a socket into place, so it is made at path
+		// and its access list set right after. In that moment another
+		// user could connect, but every request still needs a token.
 		ln, err := net.Listen("unix", path)
 		if err != nil {
 			return nil, err
 		}
-		if err := os.Chmod(path, 0o600); err != nil {
+		if err := private.Restrict(path); err != nil {
 			ln.Close()
 			return nil, err
 		}

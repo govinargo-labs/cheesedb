@@ -54,6 +54,7 @@ import (
 
 	"github.com/govinargo-labs/cheesedb/internal/ledger"
 	"github.com/govinargo-labs/cheesedb/internal/logfile"
+	"github.com/govinargo-labs/cheesedb/internal/private"
 	"github.com/govinargo-labs/cheesedb/internal/record"
 )
 
@@ -224,7 +225,7 @@ var replayWait = func() {}
 // writers on the same files would corrupt them.
 func Open(dir string) (*Store, error) {
 	dir = filepath.Clean(dir)
-	if err := os.Mkdir(dir, 0o700); err == nil {
+	if err := private.Mkdir(dir); err == nil {
 		if err := syncDir(filepath.Dir(dir)); err != nil {
 			return nil, err
 		}
