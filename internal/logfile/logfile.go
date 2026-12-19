@@ -639,11 +639,8 @@ func (l *Log) cutTail(f *os.File, n int, off, end int64, cause error) (string, e
 	if err := appendCut(l.dir, line); err != nil {
 		return "", err
 	}
-	if err := f.Truncate(off); err != nil {
-		return "", err
-	}
-	// Make the cut durable, or a crash could bring the bad bytes back.
-	if err := f.Sync(); err != nil {
+	// Durable when it returns, or a crash could bring the bad bytes back.
+	if err := truncateSegment(f, off); err != nil {
 		return "", err
 	}
 	return line, nil
