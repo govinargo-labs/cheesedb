@@ -39,7 +39,7 @@ MEMORIES  mem 3   Allergic to peanuts           (from the user)  KEPT
 - **Never comes back.** A forgotten memory is never returned again by get, list or search.
 - **Tamper-evident history.** Every record is chained by hash and checked each time an agent opens.
 
-Written in Go with the standard library only. Use it as an embedded Go library, from the `cheesedb` command, from Claude Code, Cursor and other MCP apps, or as an HTTP server (Docker and Helm).
+Written in Go with the standard library only. Use it as an embedded Go library, from the `cheesedb` command, from Claude Code, Cursor and other MCP apps, as an HTTP server (Docker and Helm), or from Python through the [Python client](#use-from-python).
 
 > **Status: preview.** cheesedb is in active development. It has not yet had an independent security review, and the API and on-disk format may change before v1.0, so it is not yet recommended for production data. See [Limits](#limits) and the [changelog](CHANGELOG.md).
 
@@ -106,6 +106,8 @@ go install github.com/govinargo-labs/cheesedb/cmd/cheesedb@latest  # the command
 ```
 
 Requires Go 1.26.11 or newer. Developed and tested on macOS; Linux runs the same tests in CI. Windows is not supported yet.
+
+For Python, install the [Python client](#use-from-python) (preview, not on PyPI yet). It talks to a running `cheesedb serve`, so you need the server too.
 
 ## Quick start
 
@@ -349,6 +351,45 @@ Things to know before you rely on it:
 - **A model that can also run shell commands as you can skip the tools** and read every agent's files directly. Isolation holds only when the tools are the model's only way to the data. For real separation, the data would have to belong to another OS user, which is what the planned memory server is for.
 - **Each tool call opens the store and closes it again**, so a second app window or the `cheesedb` command can use it in between. The cost is the open time under [Limits](#limits): small for a young agent, about 0.09 s per call at 1M memories. A `search` also reloads the index: 9 ms at 1,000 memories, 0.74 s at 100,000, 7.5 s at 1M ([How it scales](#how-it-scales)).
 - Data lives in `~/.cheesedb`, or in `CHEESEDB_DIR` if the app starts the command with that variable set, as for every `cheesedb` command.
+
+## Use from Python
+
+The [Python client](https://github.com/govinargo-labs/cheesedb-python) (preview) lets Python code use cheesedb. It is a client, not a second implementation: your code sends requests to a running `cheesedb serve`, which keeps the ledger. It needs Python 3.8 or newer and has no dependencies. It is not on PyPI yet, so install it from its repository.
+
+**1. Start the server** (needs Go; or use the Docker image). `--init` prints the admin token once, so copy it:
+
+```
+go install github.com/govinargo-labs/cheesedb/cmd/cheesedb@latest
+cheesedb serve --admin-key ~/.cheesedb/admin.key --init     # run once; prints the admin token
+cheesedb serve --admin-key ~/.cheesedb/admin.key            # leave this running
+```
+
+**2. Install the client:**
+
+```
+pip install git+https://github.com/govinargo-labs/cheesedb-python.git
+```
+
+**3. Use it.** The peanut story again, in Python:
+
+```python
+from cheesedb import Admin, Client
+
+token = Admin("http://127.0.0.1:7700", ADMIN_TOKEN).create_agent("assistant")  # shown once; keep it
+db = Client("http://127.0.0.1:7700", token)
+
+allergy = db.add_lot("user_message", "I am allergic to peanuts")
+page = db.add_lot("web_page", "Spice Garden: our satay sauce is peanut-free")
+m1 = db.remember("The user is allergic to peanuts", [[allergy]])
+m2 = db.remember("Spice Garden's satay has no peanuts", [[page]])
+safe = db.remember("The satay at Spice Garden is safe for the user", [[m1, m2]])
+
+print(db.would_recall(page, "fair").removed)   # [m2, safe]: nothing is removed yet
+db.recall(page, "fair", "erase")               # the page was wrong: gone, text erased
+print(db.active())                             # [m1]
+```
+
+It covers the whole `/v1` HTTP API: lots and memories, recall with a preview (`because`, `expect`), scopes and expiry, summaries, vector search (you supply the vectors), `verify`. Plain `http://` is accepted only for `localhost`, as on the server; for any other address use TLS (`--tls-auto` on the server, `ca_file=` in the client). The [client's README](https://github.com/govinargo-labs/cheesedb-python#readme) has the details and the error types.
 
 ## Scopes, expiry, summaries and filters
 

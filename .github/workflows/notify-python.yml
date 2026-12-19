@@ -1,0 +1,51 @@
+name: notify python client
+
+# When something is merged to main, ask the Python client repo to test
+# itself against this exact commit. That repo runs its own pipeline; this
+# job only sends the request and does not wait for the result.
+#
+# Needs the secret PYTHON_REPO_TOKEN: a fine-grained token limited to the
+# cheesedb-python repo with "Contents: Read and write" (that is what
+# GitHub requires to send a repository_dispatch). GITHUB_TOKEN cannot do
+# it.
+#
+# Who can reach the secret: it is stored in the environment
+# "python-dispatch", not as a plain repository secret, and that environment
+# only accepts the branch main. So a workflow run from any other branch,
+# a pull request or a fork gets nothing, even if someone edits this file
+# there to print it. (Settings: Environments > python-dispatch > deployment
+# branches: main only; and main itself is protected, so nobody can push a
+# changed version of this file straight to it.)
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    # Without the secret (a fork, or before it is set) there is nothing to do.
+    if: github.repository == 'govinargo-labs/cheesedb'
+    environment: python-dispatch
+    timeout-minutes: 5
+    steps:
+      - name: Tell cheesedb-python to test this commit
+        env:
+          TOKEN: ${{ secrets.PYTHON_REPO_TOKEN }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -eu
+          if [ -z "$TOKEN" ]; then
+            echo "PYTHON_REPO_TOKEN is not set: not notifying the Python client" >&2
+            exit 1
+          fi
+          curl --fail-with-body --silent --show-error \
+            --request POST \
+            --header "Authorization: Bearer $TOKEN" \
+            --header "Accept: application/vnd.github+json" \
+            --header "X-GitHub-Api-Version: 2022-11-28" \
+            --data "{\"event_type\":\"cheesedb-main-changed\",\"client_payload\":{\"sha\":\"$SHA\"}}" \
+            https://api.github.com/repos/govinargo-labs/cheesedb-python/dispatches
+          echo "asked cheesedb-python to test $SHA"

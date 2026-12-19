@@ -1,0 +1,47 @@
+name: python client
+
+# Before a merge: runs the Python client's tests (from the main branch of
+# govinargo-labs/cheesedb-python) against the server code of this pull
+# request, so a change that would break the Python client shows up before
+# it is merged. It is a warning, not a gate: do not make it a required
+# check, because a deliberate change to the API has to be merged here
+# first and the client updated after.
+#
+# Safety: runs on pull_request only (never pull_request_target), so a pull
+# request from a fork gets a read-only token and no secrets at all, and no
+# secret is used here. Nothing from the pull request is run with more
+# rights than the code it brings. The credentials are not left on disk
+# after checkout.
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  python:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: cheesedb
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: govinargo-labs/cheesedb-python
+          ref: main
+          path: cheesedb-python
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: cheesedb/go.mod
+          cache: false # no dependencies, so no go.sum to key a cache on
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Python client tests against this pull request's server
+        working-directory: cheesedb-python
+        env:
+          CHEESEDB_REPO: ${{ github.workspace }}/cheesedb
+        run: python -I -m unittest discover -s tests -v
