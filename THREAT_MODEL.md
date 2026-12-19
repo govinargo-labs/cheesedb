@@ -92,7 +92,7 @@ The same tools, served by the memory server at `/mcp` to apps that connect to a 
 
 With `--tls-auto` the server makes one self-signed certificate that is its own authority. Its name constraints limit it to localhost, 127.0.0.1, ::1, the `--tls-host` names and their subdomains, and it may sign no other authority. Clients that apply name constraints to a trusted root (Go and OpenSSL do; the standard leaves it optional) will not accept it for any other site. A certificate made before v0.4.1 has no such limit: delete `tls.crt` and `tls.key` to make a new one.
 
-The request log has one line per request and never a token or memory text, but it does hold URL paths, which can name scopes and indexes. Server failures answer "internal error"; details go to the log with file paths removed. The Unix socket is created mode 0600, so only the server's OS user can connect (Unix only: on Windows file modes do not guard sockets, so any local user who can reach the path may connect); it has no `Host` check, since no browser can reach it.
+The request log has one line per request and never a token or memory text, but it does hold URL paths, which can name scopes and indexes. Server failures answer "internal error"; details go to the log with file paths removed. The Unix socket is created mode 0600, so only the server's OS user can connect. On Windows it gets an access list for that user only, set right after it is made: in that moment another local user could connect, but every request still needs a token. It has no `Host` check, since no browser can reach it.
 
 Not protected by the server today:
 - **Sessions approved by a person.** A token is enough for every call. Anyone who obtains a token (from a client's settings file, a log, a shell) is that agent for good: tokens cannot be replaced yet. The only way to revoke one is to delete the agent and its data.
@@ -133,7 +133,7 @@ Both are trusted like any service the user picks: a local one keeps the text on 
 |---|---|
 | Token per agent; only SHA-256(token) stored; no method takes an agent name | One agent, tool or injected prompt reaching another agent |
 | Hex-encoded folder names; 1-127 byte names | Path tricks (`../x`, `a/b`) and case-insensitive name collisions |
-| Folder 0700, files 0600 | Other OS users reading or changing the store |
+| Folder 0700, files 0600 (on Windows: an access list for this user only, inherited by everything inside the store folder; tokens, the admin key and the TLS key get their own) | Other OS users reading or changing the store |
 | CRC-32C per record and per seal | Accidental damage: torn writes, flipped bits |
 | Salted content digest | A content edit that keeps the crc valid. After redaction, guessing the erased content. |
 | Hash chain checked by `Verify` and by a full replay at `Open` (from a snapshot: only the records after it) | Editing, removing, inserting or reordering records in the middle of the history |

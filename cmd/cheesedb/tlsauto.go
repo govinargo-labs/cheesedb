@@ -19,6 +19,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/govinargo-labs/cheesedb/internal/private"
 )
 
 // selfSigned returns the certificate and key files in dir, making a
@@ -53,7 +55,7 @@ func selfSigned(dir string, hosts []string, out io.Writer) (certFile, keyFile st
 	}
 	// None, or only one of the two (a crash while making them): make both.
 
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := private.MkdirAll(dir); err != nil {
 		return "", "", err
 	}
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -112,10 +114,10 @@ func selfSigned(dir string, hosts []string, out io.Writer) (certFile, keyFile st
 		return "", "", err
 	}
 	// The key first: tls.crt appearing last marks the pair complete.
-	if err := writePEM(keyFile, "PRIVATE KEY", keyDER, 0o600); err != nil {
+	if err := writePEM(keyFile, "PRIVATE KEY", keyDER, true); err != nil {
 		return "", "", err
 	}
-	if err := writePEM(certFile, "CERTIFICATE", der, 0o644); err != nil {
+	if err := writePEM(certFile, "CERTIFICATE", der, false); err != nil {
 		return "", "", err
 	}
 	leaf, err := x509.ParseCertificate(der)
@@ -127,10 +129,16 @@ func selfSigned(dir string, hosts []string, out io.Writer) (certFile, keyFile st
 }
 
 // writePEM writes one PEM block through a temporary file and a rename, so
-// a crash never leaves half a file.
-func writePEM(path, kind string, der []byte, mode os.FileMode) error {
+// a crash never leaves half a file. A secret (the key) is readable by this
+// user only; a certificate by anyone.
+func writePEM(path, kind string, der []byte, secret bool) error {
 	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, pem.EncodeToMemory(&pem.Block{Type: kind, Bytes: der}), mode); err != nil {
+	b := pem.EncodeToMemory(&pem.Block{Type: kind, Bytes: der})
+	write := func() error { return os.WriteFile(tmp, b, 0o644) }
+	if secret {
+		write = func() error { return private.WriteFile(tmp, b) }
+	}
+	if err := write(); err != nil {
 		return err
 	}
 	return os.Rename(tmp, path)

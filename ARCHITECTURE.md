@@ -367,7 +367,7 @@ and what was replayed or cut)
 ### On disk: a store folder, one folder of segments per agent
 
 ```
-<store dir>/                0700, chosen by the developer (no default path in v1)
+<store dir>/                0700 (Windows: this user only), chosen by the developer (no default path in v1)
   LOCK                      held by the one open Store (an OS file lock); empty
   616c696365/               hex of the agent's name ("alice"), 0700
     agent.key               SHA-256 of the agent's token (never the token): version, hash, CRC-32C

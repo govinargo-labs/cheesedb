@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/govinargo-labs/cheesedb"
+	"github.com/govinargo-labs/cheesedb/internal/private"
 	"github.com/govinargo-labs/cheesedb/internal/server"
 )
 
@@ -227,12 +228,8 @@ func TestServeUnix(t *testing.T) {
 	if r.url != "unix:"+sock {
 		t.Fatalf("serving on %s", r.url)
 	}
-	fi, err := os.Stat(sock)
-	if err != nil {
+	if err := private.Check(sock); err != nil {
 		t.Fatal(err)
-	}
-	if fi.Mode().Perm() != 0o600 {
-		t.Fatalf("socket mode %v, want 0600", fi.Mode().Perm())
 	}
 	// The temp folder the socket was made in is gone.
 	if ents, _ := os.ReadDir(filepath.Dir(sock)); len(ents) != 1 {
@@ -278,8 +275,8 @@ func TestInitAdminKey(t *testing.T) {
 	if strings.Contains(string(b), tok) {
 		t.Fatal("the key file holds the token itself")
 	}
-	if fi, _ := os.Stat(path); fi.Mode().Perm() != 0o600 {
-		t.Fatalf("key file mode %v", fi.Mode().Perm())
+	if err := private.Check(path); err != nil {
+		t.Fatal(err)
 	}
 	if err := initAdminKey(path, io.Discard); err == nil {
 		t.Fatal("--init overwrote an existing key")
@@ -300,8 +297,8 @@ func TestServeTLSAuto(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fi, _ := os.Stat(filepath.Join(certDir, "tls.key")); fi.Mode().Perm() != 0o600 {
-		t.Fatalf("key mode %v", fi.Mode().Perm())
+	if err := private.Check(filepath.Join(certDir, "tls.key")); err != nil {
+		t.Fatal(err)
 	}
 	pool := x509.NewCertPool()
 	pool.AppendCertsFromPEM(pem1)
