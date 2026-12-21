@@ -41,16 +41,21 @@ type llm struct {
 }
 
 // llmSettings names each setting in llm.conf and its environment variable.
-// The embed_ ones are for search (embed.go).
+// The embed_ ones are for search (embed.go), the guard_ ones for the
+// injection guard (guard.go).
 var llmSettings = map[string]string{
-	"base_url":       "LLM_BASE_URL",
-	"model":          "LLM_MODEL",
-	"api_key":        "LLM_API_KEY",
-	"thinking":       "LLM_THINKING",
-	"embed_base_url": "EMBED_BASE_URL",
-	"embed_model":    "EMBED_MODEL",
-	"embed_api_key":  "EMBED_API_KEY",
-	"search_margin":  "SEARCH_MARGIN",
+	"base_url":        "LLM_BASE_URL",
+	"model":           "LLM_MODEL",
+	"api_key":         "LLM_API_KEY",
+	"thinking":        "LLM_THINKING",
+	"embed_base_url":  "EMBED_BASE_URL",
+	"embed_model":     "EMBED_MODEL",
+	"embed_api_key":   "EMBED_API_KEY",
+	"search_margin":   "SEARCH_MARGIN",
+	"guard":           "GUARD",
+	"guard_base_url":  "GUARD_BASE_URL",
+	"guard_url":       "GUARD_URL",
+	"guard_threshold": "GUARD_THRESHOLD",
 }
 
 func newLLM() (*llm, error) {
@@ -117,7 +122,7 @@ func readConf(path string) (map[string]string, error) {
 		name, value, ok := strings.Cut(line, "=")
 		name = strings.TrimSpace(name)
 		if _, known := llmSettings[name]; !ok || !known {
-			return nil, fmt.Errorf("%s line %d: want one of base_url, model, api_key, thinking, embed_base_url, embed_model, embed_api_key, search_margin = value", path, i+1)
+			return nil, fmt.Errorf("%s line %d: want one of base_url, model, api_key, thinking, embed_base_url, embed_model, embed_api_key, search_margin, guard, guard_base_url, guard_url, guard_threshold = value", path, i+1)
 		}
 		conf[name] = strings.TrimSpace(value)
 	}

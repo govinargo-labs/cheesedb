@@ -46,9 +46,18 @@ const (
 	Untrusted Reason = 1 // the source was wrong or poisoned
 	Erase     Reason = 2 // the content must be erased (redaction)
 	Expired   Reason = 3 // its expiry passed (Expire); the content stays until Compact
+
+	// Outdated hides a memory that was right but is no longer current:
+	// the cause, if any, is the newer memory that replaces it; none means
+	// it is retired. Unlike the others it kills nothing: the memory stays
+	// alive for what is built on it, and readable through Get and Trace,
+	// but Active and Search skip it while its replacement is alive.
+	// Recalling the Outdated RECALL record itself (Fair, Untrusted) undoes
+	// it.
+	Outdated Reason = 4
 )
 
-func (r Reason) valid() bool { return r >= Untrusted && r <= Expired }
+func (r Reason) valid() bool { return r >= Untrusted && r <= Outdated }
 
 // Role says what a memory is. It is one byte in the MEMORY record's
 // structure, kept forever, so more roles can be added later without a
@@ -105,6 +114,11 @@ type Item struct {
 	// item was recalled (see RecallWith); 0 if none was given, or if it
 	// died only because something it was built on was recalled.
 	RecalledBecause ID
+
+	// OutdatedRecord is the RECALL record (reason Outdated) that hides this
+	// memory, 0 if it is not hidden; OutdatedBy is the newer memory that
+	// replaces it, 0 if it was retired. Recalling OutdatedRecord undoes it.
+	OutdatedRecord, OutdatedBy ID
 }
 
 // Place says where a new lot or memory goes and how long it lasts.
@@ -437,6 +451,10 @@ func (l *Ledger) Recall(target ID, m Mode, r Reason) ([]ID, error) {
 // preview (WouldRecall) shown to someone, then checked here, can never
 // remove more than was shown, even with other writers on this agent. ok
 // must not write to l.
+//
+// With reason Outdated it only hides target (see Outdated) and removes
+// nothing; cause is then the newer memory, or 0. Recalling an Outdated
+// RECALL record (Fair, Untrusted) shows its memory again.
 func (l *Ledger) RecallWith(target ID, m Mode, r Reason, cause ID, ok func(removed []ID) bool) ([]ID, error) {
 	if !m.valid() || !r.valid() {
 		return nil, fmt.Errorf("%w: mode %d, reason %d", ErrBadArgument, m, r)
@@ -445,6 +463,12 @@ func (l *Ledger) RecallWith(target ID, m Mode, r Reason, cause ID, ok func(remov
 	defer l.write.Unlock()
 	if l.stateErr != nil {
 		return nil, l.stateErr
+	}
+	l.mu.RLock()
+	undo := l.st.outdateTarget(target) != 0
+	l.mu.RUnlock()
+	if r == Outdated || undo {
+		return nil, l.hide(target, m, r, cause, ok)
 	}
 	if !l.st.isLotOrMemory(target) {
 		return nil, fmt.Errorf("%w: %d", ErrUnknownID, target)
@@ -499,6 +523,56 @@ func (l *Ledger) RecallWith(target ID, m Mode, r Reason, cause ID, ok func(remov
 		return removed, fmt.Errorf("ledger: recall %d is saved, but erasing content failed (the next Open retries): %w", id, err)
 	}
 	return removed, nil
+}
+
+// OutdatedTarget returns the memory that RECALL record rec hides as
+// Outdated, or 0 if rec is not an Outdated record that still applies.
+func (l *Ledger) OutdatedTarget(rec ID) ID {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	return l.st.outdateTarget(rec)
+}
+
+// hide writes an Outdated RECALL record (r is Outdated), or one that undoes
+// it (target is an Outdated RECALL record). Neither removes anything, so
+// ok, if set, must accept an empty list. The caller holds l.write.
+func (l *Ledger) hide(target ID, m Mode, r Reason, cause ID, ok func([]ID) bool) error {
+	if m != Fair {
+		return fmt.Errorf("%w: outdating, or undoing it, takes mode Fair", ErrBadArgument)
+	}
+	if r != Outdated && r != Untrusted {
+		return fmt.Errorf("%w: %d is an outdated record; undo it with reason Untrusted (retract), not erase", ErrBadArgument, target)
+	}
+	now := nowSec()
+	l.mu.RLock()
+	var err error
+	if r == Outdated {
+		err = l.st.checkOutdate(target, cause, now)
+	} else {
+		err = l.st.checkCause(cause, target, nil, now)
+	}
+	l.mu.RUnlock()
+	if err != nil {
+		return err
+	}
+	if ok != nil && !ok(nil) {
+		return ErrChanged
+	}
+	id, err := l.log.AppendBatch([]logfile.Entry{{Type: record.TypeRecall, Structure: encodeRecall(target, m, r, cause)}})
+	if err != nil {
+		return err
+	}
+	l.mu.Lock()
+	if r == Outdated {
+		err = l.st.outdate(ID(id), target, cause)
+	} else {
+		err = l.st.undoOutdate(ID(id), target)
+	}
+	l.mu.Unlock()
+	if err != nil {
+		return l.stateBehind(err)
+	}
+	return nil
 }
 
 // EraseScope erases the scope at path and everything in it: one RECALL
@@ -750,13 +824,15 @@ func (l *Ledger) Compact() (int, error) {
 	return len(ids), nil
 }
 
-// Active returns the ids of all live memories, in id order.
+// Active returns the ids of all live memories, in id order, except those
+// hidden as Outdated.
 func (l *Ledger) Active() []ID {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
 	var ids []ID
+	now := nowSec()
 	for i, n := range l.st.nodes {
-		if n.kind == record.TypeMemory && !n.dead {
+		if n.kind == record.TypeMemory && !n.dead && !l.st.hidden(ID(i+1), now) {
 			ids = append(ids, ID(i+1))
 		}
 	}
@@ -815,6 +891,10 @@ func (l *Ledger) Get(id ID) (Item, error) {
 			it.Alive, it.Expired = false, true
 		}
 		it.RecalledBecause = l.st.causes[id].cause
+		if !n.dead && l.st.hidden(id, nowSec()) {
+			o := l.st.outdated[id]
+			it.OutdatedRecord, it.OutdatedBy = o.rec, o.by
+		}
 	}
 	l.mu.RUnlock()
 	if !ok {

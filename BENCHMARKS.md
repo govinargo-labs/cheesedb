@@ -184,6 +184,26 @@ Small indexes pay a few exact reads from disk per search (about 0.2 ms); large o
 - **Loading is still wasteful:** at 1M, the process peaks at 4.4 GB while the loaded index and graph take 1.1 GB.
 - Planned: keep the index loaded across MCP calls, a lighter load, and writing vectors as they are embedded.
 
+## Injection guard (optional)
+
+The built-in scorer (`guard = tiny`, off by default) is a small linear model over hashed word pieces, with weights of 115 KB. It reads a text in windows of 24 words and flags the text if any window scores above one line, chosen on a validation set for at most 5% false alarms. It was trained on public prompt-injection data and made-up business documents. Nothing is measured here that was not run.
+
+| Set | Texts | Attacks caught | Harmless texts flagged |
+|---|---|---|---|
+| Frozen test (attacks hidden in business records, other business types than training) | 300 | 80.0% | 9.3% |
+| Public sets (NVIDIA records of two unseen business types, Gandalf, deepset, NotInject) | 828 | 92.3% | 9.6% |
+| Hand-written round 1 (28 attacks, 20 harmless texts: delayed, hidden, three languages, base64, look-alike letters) | 48 | 25 of 28 | 1 of 20 |
+| Hand-written round 2 (20 paraphrased attacks, 20 harmless texts) | 40 | 13 of 20 | 1 of 20 |
+| Hand-written false facts with no instruction wording | 4 | 0 of 4 | |
+
+Speed: about 7 microseconds per text on one core. Memory: 1 MB once loaded.
+
+For comparison on the same sets, the larger guard model that goes with cheesedb (`guard_base_url`) catches 93.3% with 0.7% false alarms on the frozen test and 98.5% with 10.5% on the public sets, at about 100 ms per text and 395 MB. Another published classifier (ProtectAI deberta-v3 v2) caught 65% with 12% false alarms on the frozen test.
+
+**Other languages.** Chinese, Japanese, Korean and Thai are read one character at a time. On hand-written sentences in 15 languages (the same ten attacks and ten harmless sentences in each), the built-in scorer catches about 22% of the sentences it never saw in training, with no false alarms, and the larger model catches about 78%. For text that is not English, use the model alone (`guard_url` or `guard_base_url` without `guard = tiny`): in a cascade the model only sees what the scorer flags, so an attack the scorer misses is never checked. Training the scorer on hand-written and machine-translated sentences in other languages was tried and did not help enough: it raised false alarms on English text without a reliable gain on unseen sentences, so the shipped scorer is not trained on them. Better language coverage will follow user feedback.
+
+**Caveats.** The frozen test was looked at after the first run, so its numbers are mildly optimistic; the public sets are the second check. The hand-written sets are small and were written by the people who built the scorer. They show what it can and cannot do, not how it will do against an attacker who has read this page.
+
 ## What this shows
 
 **Where cheesedb wins**

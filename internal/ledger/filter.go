@@ -102,8 +102,8 @@ func (l *Ledger) writtenFrom(ms int64, n int) (ID, error) {
 }
 
 // keep returns, by record id, which lots and memories pass places (as for
-// inPlaces), have not expired, and match f; nil means "everything" (no
-// places, no expiring item, zero f).
+// inPlaces), have not expired, are not hidden as Outdated, and match f;
+// nil means "everything" (no places, no expiring or outdated item, zero f).
 func (l *Ledger) keep(places []string, f Filter) ([]bool, error) {
 	all := len(places) == 0
 	paths := make([][]string, 0, len(places))
@@ -126,7 +126,7 @@ func (l *Ledger) keep(places []string, f Filter) ([]bool, error) {
 		l.mu.RUnlock()
 		return nil, fmt.Errorf("%w: %d", ErrUnknownID, f.From)
 	}
-	none := all && !l.st.expiring && f.zero()
+	none := all && !l.st.expiring && len(l.st.outdated) == 0 && f.zero()
 	l.mu.RUnlock()
 	if none {
 		return nil, nil
@@ -153,7 +153,13 @@ func (l *Ledger) keep(places []string, f Filter) ([]bool, error) {
 
 	l.mu.RLock()
 	defer l.mu.RUnlock()
-	in := l.st.inPlaces(paths, all, nowSec())
+	now := nowSec()
+	in := l.st.inPlaces(paths, all, now)
+	for t := range l.st.outdated {
+		if int(t) < len(in) && l.st.hidden(t, now) {
+			in[t] = false
+		}
+	}
 	for id := ID(1); id <= ID(n); id++ {
 		if id < lo || id >= hi {
 			in[id] = false

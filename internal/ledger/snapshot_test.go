@@ -124,7 +124,7 @@ func workload(l *Ledger, rng *rand.Rand, n int, erase bool) {
 	for range n {
 		count := len(l.st.nodes)
 		pick := func() ID { return ID(count - rng.IntN(min(count, 12))) }
-		switch r := rng.IntN(20); {
+		switch r := rng.IntN(22); {
 		case r < 6 || count == 0:
 			must(l.AddLotIn(where(), "tool", []byte("lot text")))
 		case r < 13:
@@ -139,6 +139,24 @@ func workload(l *Ledger, rng *rand.Rand, n int, erase bool) {
 			// With a cause: often refused (a dead or removed cause), which
 			// is fine; the ones that pass must survive a snapshot.
 			l.RecallWith(pick(), Mode(1+rng.IntN(2)), Untrusted, pick(), nil)
+		case r >= 20:
+			// Outdate a recent memory (often refused), or undo: a recent
+			// RECALL record that is an Outdated one (others are refused).
+			var mems, recalls []ID
+			for id := ID(count); id > 0 && id > ID(count-200); id-- {
+				switch l.st.node(id).kind {
+				case record.TypeMemory:
+					mems = append(mems, id)
+				case record.TypeRecall:
+					recalls = append(recalls, id)
+				}
+			}
+			if r == 20 && len(mems) > 0 {
+				by := []ID{0, mems[rng.IntN(len(mems))]}[rng.IntN(2)]
+				l.RecallWith(mems[rng.IntN(len(mems))], Fair, Outdated, by, nil)
+			} else if len(recalls) > 0 {
+				l.RecallWith(recalls[rng.IntN(len(recalls))], Fair, Untrusted, 0, nil)
+			}
 		case erase && r == 18:
 			l.Recall(pick(), Mode(1+rng.IntN(2)), Erase)
 		case erase:
@@ -614,6 +632,9 @@ func TestDecodeSnapshotRejectsImpossibleState(t *testing.T) {
 		"erase target alive":       func(s *state) { s.eraseTargets = append(s.eraseTargets, 4) },
 		"recall marked dead":       func(s *state) { s.nodes[6].dead = true },
 		"memory built on a recall": func(s *state) { s.nodes[7].legs = []leg{{parents: []ID{7}}} },
+		"outdated lot":             func(s *state) { s.outdated = map[ID]outdatedBy{1: {rec: 7}} },
+		"outdated by a later item": func(s *state) { s.outdated = map[ID]outdatedBy{4: {rec: 7, by: 8}} },
+		"outdated by a non-recall": func(s *state) { s.outdated = map[ID]outdatedBy{4: {rec: 5}} },
 	}
 	for name, edit := range cases {
 		t.Run(name, func(t *testing.T) {

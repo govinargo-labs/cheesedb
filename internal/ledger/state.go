@@ -37,6 +37,119 @@ type state struct {
 	// gave a cause. Only recalls with a cause are in it, so it stays small
 	// (corrections are rare); nil until the first.
 	causes map[ID]recallCause
+
+	// outdated maps each memory hidden by an Outdated recall to that
+	// RECALL record and the newer memory (0 = retired). Only hidden
+	// memories are in it, so it stays small; nil until the first.
+	outdated map[ID]outdatedBy
+}
+
+// outdatedBy says which RECALL record hid a memory, and the newer memory
+// that replaces it (0 = none).
+type outdatedBy struct {
+	rec, by ID
+}
+
+// hidden reports whether memory id is hidden as Outdated at now: it was
+// outdated, and its replacement (if any) is still alive. A replacement
+// that dies brings it back, with no record. now 0 ignores expiries.
+func (s *state) hidden(id ID, now uint32) bool {
+	o, ok := s.outdated[id]
+	if !ok {
+		return false
+	}
+	if o.by == 0 {
+		return true
+	}
+	b := s.node(o.by)
+	return !b.dead && !b.expiredAt(now)
+}
+
+// outdateTarget returns the memory that RECALL record rec still hides as
+// Outdated, or 0 if rec is not such a record (or was undone, or replaced
+// by a later outdate of the same memory). The map is small, and undo rare.
+func (s *state) outdateTarget(rec ID) ID {
+	if rec == 0 || rec > ID(len(s.nodes)) || s.node(rec).kind != record.TypeRecall {
+		return 0
+	}
+	for t, o := range s.outdated {
+		if o.rec == rec {
+			return t
+		}
+	}
+	return 0
+}
+
+// checkOutdate checks an outdate of target by cause (0 = retire) at now:
+// target is a live memory not already hidden; cause is another live
+// memory, not hidden itself (so no loops), and something target's scope
+// may depend on, so a memory in a tenant cannot hide one outside it.
+func (s *state) checkOutdate(target, cause ID, now uint32) error {
+	switch {
+	case !s.isLotOrMemory(target):
+		return fmt.Errorf("%w: %d", ErrUnknownID, target)
+	case s.node(target).kind != record.TypeMemory:
+		return fmt.Errorf("%w: %d is a lot; only memories can be outdated (to remove a wrong source, recall it)", ErrBadArgument, target)
+	case s.node(target).dead || s.node(target).expiredAt(now):
+		return fmt.Errorf("%w: %d is recalled or expired", ErrDeadParent, target)
+	case s.hidden(target, now):
+		if by := s.outdated[target].by; by != 0 {
+			return fmt.Errorf("%w: %d is already outdated by %d; outdate %d instead", ErrBadArgument, target, by, by)
+		}
+		return fmt.Errorf("%w: %d is already retired", ErrBadArgument, target)
+	case cause == 0:
+		return nil
+	case cause == target:
+		return fmt.Errorf("%w: %d cannot replace itself", ErrBadArgument, cause)
+	case !s.isLotOrMemory(cause):
+		return fmt.Errorf("%w: %d", ErrUnknownID, cause)
+	case s.node(cause).kind != record.TypeMemory:
+		return fmt.Errorf("%w: %d is a lot; the replacement must be a memory", ErrBadArgument, cause)
+	case s.node(cause).dead || s.node(cause).expiredAt(now):
+		return fmt.Errorf("%w: the replacement %d is recalled or expired", ErrDeadParent, cause)
+	case s.hidden(cause, now):
+		return fmt.Errorf("%w: the replacement %d is itself outdated by %d", ErrBadArgument, cause, s.outdated[cause].by)
+	case !s.mayDependOn(s.zone(ID(s.node(target).scope)), ID(s.node(cause).scope)):
+		return fmt.Errorf("%w: %d is in scope %q, which %d may not depend on, so it cannot replace it",
+			ErrScopeLink, cause, s.path(ID(s.node(cause).scope)), target)
+	}
+	return nil
+}
+
+// outdate applies Outdated RECALL record id: target is hidden, replaced by
+// cause (0 = retired). An earlier entry for target, whose replacement has
+// died since, is overwritten.
+func (s *state) outdate(id, target, cause ID) error {
+	if err := s.checkNext(id); err != nil {
+		return err
+	}
+	if s.node(target).kind != record.TypeMemory || cause != 0 && (cause == target || s.node(cause).kind != record.TypeMemory) {
+		return fmt.Errorf("%w: outdate %d of %d by %d: not memories", errMalformed, id, target, cause)
+	}
+	s.nodes = append(s.nodes, node{kind: record.TypeRecall})
+	if s.outdated == nil {
+		s.outdated = map[ID]outdatedBy{}
+	}
+	s.outdated[target] = outdatedBy{rec: id, by: cause}
+	return nil
+}
+
+// undoOutdate applies RECALL record id, which recalls the Outdated RECALL
+// record rec: the memory rec hid shows again.
+func (s *state) undoOutdate(id, rec ID) error {
+	if err := s.checkNext(id); err != nil {
+		return err
+	}
+	t := s.outdateTarget(rec)
+	if t == 0 {
+		return fmt.Errorf("%w: recall %d targets %d, not an outdated record", errMalformed, id, rec)
+	}
+	s.nodes = append(s.nodes, node{kind: record.TypeRecall})
+	delete(s.outdated, t)
+	if len(s.outdated) == 0 {
+		s.outdated = nil // as a snapshot loads it, so both give the same state
+	}
+	return nil
 }
 
 // recallCause says which RECALL record removed a target, and because of
@@ -831,6 +944,18 @@ func (s *state) apply(r *record.Record) error {
 			}
 			_, err := s.eraseScope(id, target)
 			return err
+		}
+		if reason == Outdated {
+			if m != Fair || !s.isLotOrMemory(target) {
+				return fmt.Errorf("%w: outdate %d of %d is not a Fair outdate of a memory", errMalformed, id, target)
+			}
+			return s.outdate(id, target, cause)
+		}
+		if s.outdateTarget(target) != 0 {
+			if m != Fair || reason != Untrusted {
+				return fmt.Errorf("%w: undo %d of outdate %d is not a Fair Untrusted recall", errMalformed, id, target)
+			}
+			return s.undoOutdate(id, target)
 		}
 		if !s.isLotOrMemory(target) {
 			return fmt.Errorf("%w: recall %d targets %d, not a lot or memory", errMalformed, id, target)

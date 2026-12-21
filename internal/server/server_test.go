@@ -163,11 +163,11 @@ func TestReferenceExample(t *testing.T) {
 	if got := fmt.Sprint(r.body["removed"]); got != fmt.Sprintf("[%d %d]", m1, m3) {
 		t.Fatalf("preview of A removes %s", got)
 	}
-	r = e.ok(e.req("POST", "/v1/recall", tok, fmt.Sprintf(`{"id":%d,"mode":"fair","reason":"untrusted"}`, b)))
+	r = e.ok(e.req("POST", "/v1/recall", tok, fmt.Sprintf(`{"id":%d,"mode":"fair","action":"retract"}`, b)))
 	if got := fmt.Sprint(r.body["removed"]); got != "[]" {
 		t.Fatalf("recalling B removed %s, want nothing (M2 lives through C)", got)
 	}
-	r = e.ok(e.req("POST", "/v1/recall", tok, fmt.Sprintf(`{"id":%d,"mode":"fair","reason":"erase"}`, a)))
+	r = e.ok(e.req("POST", "/v1/recall", tok, fmt.Sprintf(`{"id":%d,"mode":"fair","action":"retract_and_erase"}`, a)))
 	if got := fmt.Sprint(r.body["removed"]); got != fmt.Sprintf("[%d %d]", m1, m3) {
 		t.Fatalf("recalling A removed %s", got)
 	}
@@ -203,7 +203,7 @@ func TestIsolation(t *testing.T) {
 		t.Fatalf("Alice's id 1 is %v", r.body["text"])
 	}
 	e.want(e.req("GET", "/v1/items/2", alice, ""), 404, "unknown_id")
-	e.want(e.req("POST", "/v1/recall", alice, `{"id":2,"mode":"strict","reason":"erase"}`), 404, "unknown_id")
+	e.want(e.req("POST", "/v1/recall", alice, `{"id":2,"mode":"strict","action":"retract_and_erase"}`), 404, "unknown_id")
 	if r := e.ok(e.req("GET", "/v1/items/2", bob, "")); r.body["alive"] != true {
 		t.Fatal("Alice's recall reached Bob's record")
 	}
@@ -267,8 +267,8 @@ func TestBadBodies(t *testing.T) {
 	e.want(e.req("GET", "/v1/items/abc", tok, ""), 400, "bad_request")
 	e.want(e.req("GET", "/v1/items/0", tok, ""), 400, "bad_request")
 	e.want(e.req("GET", "/v1/memories?limit=0", tok, ""), 400, "bad_request")
-	e.want(e.req("POST", "/v1/recall", tok, `{"id":1,"mode":"fair"}`), 400, "bad_request")    // no reason
-	e.want(e.req("POST", "/v1/recall", tok, `{"id":1,"reason":"erase"}`), 400, "bad_request") // no mode
+	e.want(e.req("POST", "/v1/recall", tok, `{"id":1,"mode":"fair"}`), 400, "bad_request")                // no action
+	e.want(e.req("POST", "/v1/recall", tok, `{"id":1,"action":"retract_and_erase"}`), 400, "bad_request") // no mode
 	e.want(e.req("DELETE", "/v1/lots", tok, ""), 404, "not_found")
 }
 
@@ -314,7 +314,7 @@ func TestEngineErrors(t *testing.T) {
 	e := newEnv(t, Options{})
 	tok := e.agent("alice")
 	e.ok(e.req("POST", "/v1/lots", tok, `{"source_type":"doc","text":"A"}`))
-	e.ok(e.req("POST", "/v1/recall", tok, `{"id":1,"mode":"fair","reason":"untrusted"}`))
+	e.ok(e.req("POST", "/v1/recall", tok, `{"id":1,"mode":"fair","action":"retract"}`))
 	e.ok(e.req("POST", "/v1/lots", tok, `{"source_type":"doc","text":"B"}`))
 
 	e.want(e.req("POST", "/v1/memories", tok, `{"text":"m","legs":[[1]]}`), 409, "dead_parent")

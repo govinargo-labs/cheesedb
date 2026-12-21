@@ -38,7 +38,7 @@ import (
 const (
 	snapFile    = "state.snap"
 	snapMagic   = "cdbsnap\x00"
-	snapVersion = 3 // 2 added scopes and expiries, 3 recall causes
+	snapVersion = 4 // 2 added scopes and expiries, 3 recall causes, 4 outdated memories
 
 	// snapshotEvery is how many new records Close waits for before it
 	// writes a new snapshot. Replaying 1,000 records takes about 1 ms,
@@ -57,7 +57,7 @@ const (
 // state.snap layout (integers are uvarints unless a size is given):
 //
 //	magic        8 bytes, "cdbsnap\0"
-//	version      1 byte, currently 3
+//	version      1 byte, currently 4
 //	position     where the log stood (logfile.Position): records covered,
 //	             their last chain hash, each segment's size, record count
 //	             and last chain hash, and the offset of every record
@@ -74,6 +74,9 @@ const (
 //	erase        how many erase targets follow, then each id
 //	causes       how many follow, then for each, in target order: the
 //	             recalled id, the RECALL record's id and the cause's id
+//	outdated     how many follow, then for each, in memory order: the
+//	             hidden memory, the Outdated RECALL record's id and the
+//	             newer memory's id (0 = retired)
 //	crc          4 bytes, CRC-32C over everything before it
 //
 // Children and counters are not stored: load rebuilds them from the legs
@@ -127,6 +130,13 @@ func encodeSnapshot(p *logfile.Position, s *state) []byte {
 		b = binary.AppendUvarint(b, uint64(t))
 		b = binary.AppendUvarint(b, uint64(c.recall))
 		b = binary.AppendUvarint(b, uint64(c.cause))
+	}
+	b = binary.AppendUvarint(b, uint64(len(s.outdated)))
+	for _, t := range slices.Sorted(maps.Keys(s.outdated)) {
+		o := s.outdated[t]
+		b = binary.AppendUvarint(b, uint64(t))
+		b = binary.AppendUvarint(b, uint64(o.rec))
+		b = binary.AppendUvarint(b, uint64(o.by))
 	}
 	return binary.LittleEndian.AppendUint32(b, crc32.Checksum(b, castagnoli))
 }
@@ -293,12 +303,32 @@ func decodeState(b []byte) (state, error) {
 		}
 		causes[t], last = recallCause{recall: r, cause: c}, t
 	}
+	// Each outdated entry must be one replay could have made: a memory,
+	// hidden by a RECALL record after it, by a memory before that record
+	// (or none).
+	var outdated map[ID]outdatedBy
+	isMemory := func(id ID) bool { return record.Type(flags[id-1]&snapKindMask) == record.TypeMemory }
+	last = 0
+	for range d.count() {
+		t, r, b := ID(d.uvarint()), ID(d.uvarint()), ID(d.uvarint())
+		if d.err != nil {
+			break
+		}
+		if t <= last || r <= t || r > ID(count) || !isMemory(t) || record.Type(flags[r-1]&snapKindMask) != record.TypeRecall ||
+			b != 0 && (b == t || b >= r || !isMemory(b)) {
+			return state{}, fmt.Errorf("%w: outdated entry for %d is not valid", errMalformed, t)
+		}
+		if outdated == nil {
+			outdated = map[ID]outdatedBy{}
+		}
+		outdated[t], last = outdatedBy{rec: r, by: b}, t
+	}
 	if err := d.finish(); err != nil {
 		return state{}, err
 	}
 
 	// Pass 2: build the nodes on shared arrays.
-	s.nodes, s.eraseTargets, s.causes = make([]node, count), targets, causes
+	s.nodes, s.eraseTargets, s.causes, s.outdated = make([]node, count), targets, causes, outdated
 	legArena := make([]leg, len(legEnds))
 	var total int
 	for _, n := range nChildren {

@@ -30,7 +30,7 @@ func TestBadArgumentsNameTheExpectedFormat(t *testing.T) {
 		{"remember", `{"text": "x", "legs": [[1, 1]]}`, "lists parent 1 twice"},
 		{"remember", `{"text": "x", "legs": [[]]}`, "has no parents"},
 		{"remember", `{"text": "x", "legs": [[1], [1]]}`, "identical"},
-		{"remember", `{"text": "x", "legs": [[1], [1]], "summary": true}`, "a summary takes all its sources as one leg"},
+		{"remember", `{"text": "x", "legs": [[1], [1]], "kind": "summary"}`, "a summary takes all its sources as one leg"},
 		{"remember", `{"text": "x", "from": [[1]]}`, `unknown argument "from"`},
 		{"remember", `{"text": "` + strings.Repeat("x", MaxMemoryText+1) + `", "legs": [[1]]}`, "text is 1001 characters, more than the 1000 a memory holds"},
 		{"recall", `{"id": "1"}`, "id has the wrong type (got a JSON string)"},
