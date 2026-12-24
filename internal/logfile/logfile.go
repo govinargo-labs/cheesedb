@@ -176,6 +176,11 @@ type Log struct {
 	segs    []*os.File // segs[n-1] = segment n; the last one is active
 	offsets []pos      // offsets[id-1] = where record id lives
 
+	// checking is held for reading by a Verify, which opens the segment
+	// files itself, and for writing by a redaction on Windows, which cannot
+	// replace a file that is open. Taken before mu.
+	checking sync.RWMutex
+
 	// Owned by the committer goroutine only (and by Open before it starts),
 	// so they need no lock.
 	size        int64    // end of the active segment: where the next batch goes
@@ -956,6 +961,8 @@ func (l *Log) verify(head *[32]byte) error {
 		return ErrClosed
 	default:
 	}
+	l.checking.RLock()
+	defer l.checking.RUnlock()
 	l.mu.RLock()
 	nsegs := len(l.segs)
 	total := uint64(len(l.offsets))
