@@ -96,6 +96,11 @@ type vindex struct {
 	name string
 	dir  string
 
+	// files is held for reading while VerifyIndex reads the index's files,
+	// which it opens itself, and for writing by DropIndex: Windows cannot
+	// rename a folder while a file in it is open.
+	files sync.RWMutex
+
 	// mu guards meta, log, report and idx for searches. Everything that
 	// changes them also holds the ledger's write lock.
 	mu     sync.RWMutex
@@ -238,8 +243,11 @@ func (l *Ledger) DropIndex(name string) error {
 	if ix == nil {
 		return ErrNoIndex
 	}
-	// Close first: an open segment cannot be renamed on Windows, and no
-	// search may use the index once it starts disappearing.
+	// Wait for running checks, then close: an open file keeps Windows from
+	// renaming the folder, and no search may use the index once it starts
+	// disappearing.
+	ix.files.Lock()
+	defer ix.files.Unlock()
 	closeErr := ix.unload()
 
 	// Rename first, like DeleteAgent: the index disappears in one atomic
@@ -725,15 +733,18 @@ func (l *Ledger) VerifyIndex(name string) ([32]byte, error) {
 		if err != nil {
 			return [32]byte{}, err
 		}
+		ix.files.RLock()
 		ix.mu.RLock()
 		log := ix.log
 		ix.mu.RUnlock()
 		if log == nil {
+			ix.files.RUnlock()
 			continue // dropped or unloaded meanwhile: look it up again
 		}
 		head, err := log.Verify()
+		ix.files.RUnlock()
 		if err != nil {
-			// A DropIndex, Close or failed write may have closed the log
+			// A Close or failed write may have closed the log
 			// under the check. Then its error says nothing about the
 			// files: look again, which reports what happened.
 			ix.mu.RLock()
