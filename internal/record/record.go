@@ -188,7 +188,8 @@ func (r *Record) Size() int {
 // signs this hash, and a signature cannot sign itself.
 func (r *Record) ChainHash() [32]byte {
 	le := binary.LittleEndian
-	b := make([]byte, 0, 94+len(r.Structure))
+	var header [94]byte
+	b := header[:0]
 	b = append(b, r.Version, byte(r.Type))
 	b = le.AppendUint64(b, r.ID)
 	b = append(b, r.PrevHash[:]...)
@@ -199,8 +200,12 @@ func (r *Record) ChainHash() [32]byte {
 	// The length goes in before the bytes, so ("ab" + "c") and ("a" + "bc")
 	// can never hash the same way.
 	b = le.AppendUint32(b, uint32(len(r.Structure)))
-	b = append(b, r.Structure...)
-	return sha256.Sum256(b)
+	h := sha256.New()
+	h.Write(b)
+	h.Write(r.Structure)
+	var digest [sha256.Size]byte
+	h.Sum(digest[:0])
+	return digest
 }
 
 // Redacted reports whether the content has been erased. Live content always

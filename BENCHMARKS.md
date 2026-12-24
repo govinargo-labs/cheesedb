@@ -112,6 +112,26 @@ A full replay recomputes every record's chain hash, so a tampered log never load
 
 Replay also makes one more short-lived allocation per record: `ChainHash` builds its input in a fresh buffer, which could be avoided later. Other operations add one SHA-256 of about 100 bytes per record written, too small to see next to an fsync. They were not re-measured.
 
+### Replay allocations before and after the ChainHash change
+
+`ChainHash` now writes the fixed header and the existing structure bytes
+to SHA-256 separately, avoiding a temporary buffer for each record.
+
+The table shows full replay on Linux/amd64 with an Intel Core i7-14650HX.
+Each value is the median of three runs. The command was the same before
+and after the change:
+
+`go test -run '^$' -bench Open -benchmem -count=3 ./internal/ledger`
+
+| BenchmarkOpen | Time/op before → after | Bytes/op before → after | Allocs/op before → after |
+| --- | ---: | ---: | ---: |
+| 10k | 16.68 → 17.06 ms | 10,276,988 → 9,032,816 | 120,817 → 109,705 |
+| 100k | 123.19 → 115.87 ms | 109,768,792 → 97,324,130 | 1,210,500 → 1,099,388 |
+| 1M | 1.125 → 1.077 s | 1,170,717,560 → 1,046,273,304 | 12,112,571 → 11,001,458 |
+
+At 1M memories, a full replay made 9.2% fewer allocations and allocated
+124 MB fewer bytes (10.6%).
+
 ### With redaction
 
 From an earlier run. `Read` now holds its lock through the disk read, so a segment rewrite never swaps a file under it. `Get` was re-measured (median of 3) to check that this costs nothing: 1.22 / 1.37 / 1.53 µs at 10k / 100k / 1M, against 1.27 / 1.45 / 1.50 µs before. The paths that write and recall are unchanged. Redaction itself (a segment rewrite) is not benchmarked yet.
