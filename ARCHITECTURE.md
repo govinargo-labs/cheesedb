@@ -249,7 +249,9 @@ Ledger
   │
   ▼
 Agent gets the ids of the memories that died
-(Untrusted: their content stays on disk until Compact)
+(Untrusted: their content stays on disk until Compact, except what an
+ earlier Erase covers: a memory that had outlived an erased source through
+ another one is erased as soon as it dies)
 ```
 
 **Maintain: `Compact`** (only when called; automatic compaction is planned)

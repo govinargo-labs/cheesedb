@@ -6,6 +6,7 @@
 package memkind
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -40,6 +41,11 @@ const (
 // a record written and synced under the agent's write lock (about 5 ms), so
 // the cap keeps a call to about half a second.
 const MaxReplaces = 100
+
+// ErrNotReplaced means the new memory was saved, but another call changed
+// an older one first, so that one could not be hidden. Do not repeat the
+// call: the memory is already stored.
+var ErrNotReplaced = errors.New("not replaced")
 
 // Parse reads a kind. "" means Memory. An unknown kind is an
 // cheesedb.ErrBadArgument error that names the choices.
@@ -160,7 +166,12 @@ func Do(a *cheesedb.Agent, k Kind, data []byte, legs []cheesedb.Leg, replaces []
 	// After the memory, so each Outdated record names it.
 	for _, old := range replaces {
 		if _, err := a.RecallWith(old, cheesedb.Fair, cheesedb.Outdated, cheesedb.RecallOptions{Cause: id}); err != nil {
-			return id, fmt.Errorf("memory %d saved, but %d could not be replaced: %w", id, old, err)
+			err = fmt.Errorf("memory %d saved, but %d could not be replaced: %w", id, old, err)
+			if errors.Is(err, cheesedb.ErrBadArgument) {
+				// It was fine when checked above: another call was faster.
+				err = fmt.Errorf("%w: %w", ErrNotReplaced, err)
+			}
+			return id, err
 		}
 	}
 	return id, nil

@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"github.com/govinargo-labs/cheesedb"
+	"github.com/govinargo-labs/cheesedb/internal/memkind"
 )
 
 // Options tune a Server. The zero value is usable.
@@ -388,6 +389,8 @@ func AdminKeyOf(t string) [32]byte { return sha256.Sum256([]byte(t)) }
 func errStatus(err error) (int, string) {
 	var tooBig *http.MaxBytesError
 	switch {
+	case errors.Is(err, memkind.ErrNotReplaced):
+		return http.StatusConflict, "not_replaced" // before ErrBadArgument, which it wraps
 	case errors.As(err, &tooBig), errors.Is(err, cheesedb.ErrTooLarge):
 		return http.StatusRequestEntityTooLarge, "too_large"
 	case errors.Is(err, errBadRequest), errors.Is(err, cheesedb.ErrBadArgument):

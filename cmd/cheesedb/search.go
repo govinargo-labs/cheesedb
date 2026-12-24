@@ -54,6 +54,9 @@ func rememberCommand(args []string) error {
 	kind := ""
 	for i := 0; i < len(args); i++ {
 		name, val, hasVal := strings.Cut(args[i], "=")
+		if name == "--summary" {
+			return errors.New("--summary is now --kind summary, e.g. cheesedb remember --kind summary bot \"<text>\" 3,4,5")
+		}
 		if name != "--kind" {
 			continue
 		}

@@ -64,3 +64,45 @@ func TestDuplicateOverHTTP(t *testing.T) {
 		t.Fatalf("message: %q", msg)
 	}
 }
+
+// Many calls replace one memory at once: exactly one hides it. Any other
+// is refused before it writes (400), or was saved too late (409
+// not_replaced, naming the saved id), never a plain 400 for a saved one.
+func TestReplaceRace(t *testing.T) {
+	e := newEnv(t, Options{})
+	tok := e.agent("alice")
+	lot := e.ok(e.req("POST", "/v1/lots", tok, `{"source_type":"note","text":"n"}`)).num("id")
+	old := e.ok(e.req("POST", "/v1/memories", tok, fmt.Sprintf(`{"text":"old","legs":[[%d]]}`, lot))).num("id")
+	const calls = 8
+	type answer struct {
+		status    int
+		code, msg string
+	}
+	got := make(chan answer, calls)
+	for i := 0; i < calls; i++ {
+		go func() {
+			r := e.req("POST", "/v1/memories", tok, fmt.Sprintf(`{"text":"new %d","legs":[[%d]],"kind":"update","replaces":[%d]}`, i, lot, old))
+			code, _ := r.body["error"].(string)
+			msg, _ := r.body["message"].(string)
+			got <- answer{r.status, code, msg}
+		}()
+	}
+	won, saved := 0, 0
+	for i := 0; i < calls; i++ {
+		a := <-got
+		switch {
+		case a.status == 200:
+			won++
+			saved++
+		case a.status == 409 && a.code == "not_replaced" && strings.Contains(a.msg, "saved"):
+			saved++
+		case a.status == 400 && !strings.Contains(a.msg, "saved"):
+		default:
+			t.Errorf("answer: %+v", a)
+		}
+	}
+	live, _ := e.ok(e.req("GET", "/v1/memories", tok, "")).body["ids"].([]any)
+	if won != 1 || len(live) != saved {
+		t.Fatalf("%d calls won (want 1), %d said saved, %d are live", won, saved, len(live))
+	}
+}

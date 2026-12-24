@@ -522,7 +522,42 @@ func (l *Ledger) RecallWith(target ID, m Mode, r Reason, cause ID, ok func(remov
 	if err := l.redact(erase); err != nil {
 		return removed, fmt.Errorf("ledger: recall %d is saved, but erasing content failed (the next Open retries): %w", id, err)
 	}
+	if r != Erase {
+		if err := l.eraseDied(append([]ID{target}, removed...)); err != nil {
+			return removed, fmt.Errorf("ledger: recall %d is saved, but a removed item also came from an erased source, and erasing it failed (the next Open retries): %w", id, err)
+		}
+	}
 	return removed, nil
+}
+
+// eraseDied erases those of ids, which just died without an Erase, that an
+// earlier Erase recall covers: a memory learned from an erased source keeps
+// its text while another source backs it, and loses it when that one goes
+// too. The next Open would erase it anyway; this does it at once. The
+// caller holds l.write.
+func (l *Ledger) eraseDied(ids []ID) error {
+	l.mu.RLock()
+	pending := l.st.pendingErase() // in id order; empty if nothing was ever erased
+	l.mu.RUnlock()
+	if len(pending) == 0 {
+		return nil
+	}
+	died := make(map[ID]bool, len(ids))
+	for _, id := range ids {
+		died[id] = true
+	}
+	pending = slices.DeleteFunc(pending, func(id ID) bool { return !died[id] })
+	if len(pending) == 0 {
+		return nil
+	}
+	if err := l.loadAll(); err != nil {
+		return err
+	}
+	// Vectors before text, as in Recall.
+	if err := l.eraseVectors(pending); err != nil {
+		return err
+	}
+	return l.redact(pending)
 }
 
 // OutdatedTarget returns the memory that RECALL record rec hides as
@@ -643,8 +678,8 @@ var ErrClock = errors.New("ledger: the clock is earlier than the newest record")
 // has passed is recalled (Fair, reason Expired), which also removes what
 // depended on it alone. Reads already hide expired items; this records
 // it, so replay, which never reads the clock, agrees. Content stays on
-// disk until Compact, as for an Untrusted recall. It returns how many
-// items it recalled.
+// disk until Compact, as for an Untrusted recall, unless the item also came
+// from an erased source. It returns how many items it recalled.
 //
 // The expiry it acts on is read back from each item's record, not taken
 // from memory, so a forged snapshot cannot make it recall live data.
@@ -710,6 +745,7 @@ func (l *Ledger) Expire() (int, error) {
 	// Many RECALLs per write and fsync: thousands of items expiring at
 	// once (a day's chat logs) would otherwise take one fsync each.
 	done := 0
+	var died []ID
 	for len(todo) > 0 {
 		chunk := todo[:min(len(todo), expireBatch)]
 		todo = todo[len(chunk):]
@@ -729,8 +765,12 @@ func (l *Ledger) Expire() (int, error) {
 				return done, l.stateBehind(err)
 			}
 			l.forgetVectors(t, removed)
+			died = append(append(died, t), removed...)
 			done++
 		}
+	}
+	if err := l.eraseDied(died); err != nil {
+		return done, fmt.Errorf("ledger: the expiries are saved, but an expired item also came from an erased source, and erasing it failed (the next Open retries): %w", err)
 	}
 	return done, nil
 }
