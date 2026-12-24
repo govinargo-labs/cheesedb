@@ -166,12 +166,11 @@ func Do(a *cheesedb.Agent, k Kind, data []byte, legs []cheesedb.Leg, replaces []
 	// After the memory, so each Outdated record names it.
 	for _, old := range replaces {
 		if _, err := a.RecallWith(old, cheesedb.Fair, cheesedb.Outdated, cheesedb.RecallOptions{Cause: id}); err != nil {
-			err = fmt.Errorf("memory %d saved, but %d could not be replaced: %w", id, old, err)
 			if errors.Is(err, cheesedb.ErrBadArgument) {
 				// It was fine when checked above: another call was faster.
-				err = fmt.Errorf("%w: %w", ErrNotReplaced, err)
+				return id, fmt.Errorf("%w: memory %d is saved, but another call changed memory %d first, so it was not hidden by this one; do not send it again", ErrNotReplaced, id, old)
 			}
-			return id, err
+			return id, fmt.Errorf("memory %d saved, but %d could not be replaced: %w", id, old, err)
 		}
 	}
 	return id, nil

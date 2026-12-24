@@ -35,7 +35,7 @@ var guardedSourceType = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,32}$`)
 // argProblem turns an argument error from the engine into a bad request
 // without the package prefix, so the message reads as plain words.
 func argProblem(err error) error {
-	if errors.Is(err, cheesedb.ErrBadArgument) && !errors.Is(err, memkind.ErrNotReplaced) {
+	if errors.Is(err, cheesedb.ErrBadArgument) {
 		return badRequest("%s", strings.TrimPrefix(err.Error(), cheesedb.ErrBadArgument.Error()+": "))
 	}
 	return err

@@ -94,7 +94,7 @@ func TestReplaceRace(t *testing.T) {
 		case a.status == 200:
 			won++
 			saved++
-		case a.status == 409 && a.code == "not_replaced" && strings.Contains(a.msg, "saved"):
+		case a.status == 409 && a.code == "not_replaced" && strings.Contains(a.msg, "is saved") && strings.Contains(a.msg, "do not send it again") && !strings.Contains(a.msg, "ledger:"):
 			saved++
 		case a.status == 400 && !strings.Contains(a.msg, "saved"):
 		default:
