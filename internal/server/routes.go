@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -26,6 +27,10 @@ var errBadRequest = errors.New("bad request")
 func badRequest(format string, a ...any) error {
 	return fmt.Errorf("%w: %s", errBadRequest, fmt.Sprintf(format, a...))
 }
+
+// guardedSourceType is the form of source_type when a guard is set. The
+// source type is shown to models too, so it may not carry a sentence.
+var guardedSourceType = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,32}$`)
 
 // argProblem turns an argument error from the engine into a bad request
 // without the package prefix, so the message reads as plain words.
@@ -95,6 +100,12 @@ func (s *Server) addLot(w http.ResponseWriter, r *http.Request, a *cheesedb.Agen
 		return
 	}
 	data, err := in.bytes()
+	if err == nil && GuardOf(r) != nil && !guardedSourceType.MatchString(in.SourceType) {
+		err = badRequest("with a guard on, source_type is a short name: up to 32 letters, digits, _ . : or -, with no spaces, such as web_page")
+	}
+	if err == nil {
+		err = guard(r, data)
+	}
 	if err == nil {
 		var id cheesedb.ID
 		id, err = a.AddLot(in.SourceType, data)
@@ -128,6 +139,9 @@ func (s *Server) remember(w http.ResponseWriter, r *http.Request, a *cheesedb.Ag
 	}
 	if err == nil {
 		err = memkind.Check(kind, in.Legs, in.Replaces)
+	}
+	if err == nil {
+		err = guard(r, data)
 	}
 	if err == nil {
 		var id cheesedb.ID

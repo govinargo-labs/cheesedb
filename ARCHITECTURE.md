@@ -75,6 +75,8 @@ cheesedb/             module github.com/govinargo-labs/cheesedb
                       browser checks (Origin, Host). warm.go keeps recently used agents
                       open between requests (in RAM; idle and least-recently-used ones
                       close). Never calls a model: vectors arrive in the request.
+                      Options.Guard (set by `serve --guard`, nil otherwise, in RAM)
+                      checks new text before it is stored.
                       GET /v1/items/{id} withholds a recalled item's text (withheld:
                       true); POST /v1/recall takes "because" (the cause) and "expect"
                       (refused with 409 changed if the removal is no longer that).

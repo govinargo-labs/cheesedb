@@ -7,8 +7,9 @@
 // agent, so the isolation rule of the library (no method takes an agent)
 // holds over HTTP too.
 //
-// The server never calls a model, never fetches content and never runs
-// tools: vectors arrive in the request.
+// The server itself never calls a model, never fetches content and never
+// runs tools: vectors arrive in the request. The one outside check is
+// Options.Guard, which the command may set.
 //
 // It imports only the public cheesedb package and the standard library, so
 // it can move to its own module or repository without changes beyond its
@@ -46,6 +47,12 @@ type Options struct {
 	Log     io.Writer // one line per request (never a token or memory text); nil: none
 	Version string    // reported by /v1/health
 
+	// Guard, when set, reads the text of every new lot and memory before
+	// /v1 stores it and reports whether it tries to instruct an AI. A
+	// flagged text is refused, and so is every text while Guard fails.
+	// AgentRoutes get it from GuardOf.
+	Guard func(text string) (flagged bool, err error)
+
 	// AgentRoutes adds routes that work on the caller's own agent, behind
 	// every check the /v1 routes have: the token, the scope and TTL
 	// headers, Origin and Host, the request limits and the body size.
@@ -61,11 +68,13 @@ type AgentHandler func(w http.ResponseWriter, r *http.Request, a *cheesedb.Agent
 // Server answers HTTP requests for one open store. It does not own the
 // store: the caller opens it before New and closes it after Close.
 type Server struct {
-	store *cheesedb.Store
-	opts  Options
-	slots chan struct{} // one per running request: the cap on requests at once
-	warm  *warmSet
-	mux   *http.ServeMux
+	store  *cheesedb.Store
+	opts   Options
+	slots  chan struct{} // one per running request: the cap on requests at once
+	warm   *warmSet
+	checks chan struct{}           // one per running guard check
+	gates  map[[32]byte]*agentGate // per agent with a check waiting or running; under mu
+	mux    *http.ServeMux
 
 	mu       sync.Mutex
 	running  int                    // requests running now, for /v1/admin/status
@@ -113,6 +122,8 @@ func New(s *cheesedb.Store, o Options) *Server {
 		warm:     newWarmSet(s, o.IdleClose, o.MaxOpenAgents),
 		mux:      http.NewServeMux(),
 		perAgent: map[[32]byte]int{},
+		checks:   make(chan struct{}, guardSlots),
+		gates:    map[[32]byte]*agentGate{},
 	}
 	srv.routes()
 	srv.warm.start(max(min(idleCheck, o.IdleClose/2), time.Millisecond))
@@ -249,6 +260,7 @@ func (s *Server) withAgent(f agentFunc) http.HandlerFunc {
 		// that sends its bodies slowly holds a slot for up to ReadTimeout,
 		// and without this one token could hold every slot.
 		key := sha256.Sum256(tok[:])
+		r = s.withGuardFor(r, key)
 		if !s.enterAgent(key) {
 			w.Header().Set("Retry-After", "1")
 			fail(w, http.StatusTooManyRequests, "agent_busy", "too many requests at once for this agent; retry shortly")
@@ -386,6 +398,10 @@ func errStatus(err error) (int, string) {
 		return http.StatusBadRequest, "bad_vector"
 	case errors.Is(err, cheesedb.ErrBadName):
 		return http.StatusBadRequest, "bad_name"
+	case errors.Is(err, errFlagged):
+		return http.StatusUnprocessableEntity, "flagged"
+	case errors.Is(err, errGuardDown), errors.Is(err, errGuardBusy):
+		return http.StatusServiceUnavailable, "guard_unavailable"
 	case errors.Is(err, errUnauthorized), errors.Is(err, cheesedb.ErrBadToken):
 		return http.StatusUnauthorized, "unauthorized"
 	case errors.Is(err, cheesedb.ErrUnknownID):
@@ -434,6 +450,8 @@ func (s *Server) writeErr(w http.ResponseWriter, err error) {
 		msg = errUnauthorized.Error() // the same answer for every token problem
 	case code == "broken":
 		msg = "a write to this agent's log failed; it refuses writes until the server reopens it"
+	case code == "guard_unavailable":
+		// errGuardDown and errGuardBusy say nothing about the guard itself
 	case status >= 500:
 		msg = "internal error; see the server's log"
 	}
