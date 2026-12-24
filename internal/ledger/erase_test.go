@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/govinargo-labs/cheesedb/internal/logfile"
 	"github.com/govinargo-labs/cheesedb/internal/record"
@@ -201,4 +202,61 @@ func TestInterruptedEraseFinishedOnOpen(t *testing.T) {
 		t.Fatalf("FinishedErase = %d, want 3", rep.FinishedErase)
 	}
 	expectOnDisk(t, dir, []string{textC, textM2, textM3}, []string{textA, textB, textM1})
+}
+
+// TestEraseWhenLaterDies: M1 is learned from A and B. Erasing B keeps M1,
+// which A still backs. When A then dies without an erase, M1 dies too, and
+// its text and vector go at once, not at the next Open. A's own text stays:
+// it was never erased.
+func TestEraseWhenLaterDies(t *testing.T) {
+	for _, reopen := range []bool{false, true} { // index loaded, and not yet loaded
+		l, dir, r := newIndexed(t)
+		must(l.Recall(r.b, Fair, Erase))
+		if reopen {
+			l.Close()
+			l = mustOpen(t, dir)
+		}
+		has := func(text string) bool { return inTree(t, dir, []byte(text)) }
+		if has(textB) || !has(textA) || !has(textM1) {
+			t.Fatalf("reopen=%v: after erasing B, on disk: A %v, B %v, M1 %v", reopen, has(textA), has(textB), has(textM1))
+		}
+		must(l.Recall(r.a, Fair, Untrusted))
+		if !has(textA) || has(textM1) {
+			t.Errorf("reopen=%v: after A died, on disk: A %v, M1 %v", reopen, has(textA), has(textM1))
+		}
+		if inTree(t, dir, storedBytes(vecFor(r.m1))) {
+			t.Errorf("reopen=%v: the vector of M1 is still on disk", reopen)
+		}
+		if _, err := l.Verify(); err != nil {
+			t.Fatal(err)
+		}
+		l.Close()
+		l2, rep, err := Open(dir, logfile.Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rep.FinishedErase != 0 {
+			t.Errorf("reopen=%v: Open still had %d to erase", reopen, rep.FinishedErase)
+		}
+		l2.Close()
+	}
+}
+
+// TestEraseWhenLaterExpires is the same with A expiring.
+func TestEraseWhenLaterExpires(t *testing.T) {
+	t0 := time.Now().Unix() + 1000
+	setNow(t, t0)
+	dir := t.TempDir()
+	l := mustOpen(t, dir)
+	defer l.Close()
+	a := must(l.AddLotIn(Place{Expires: uint32(t0 + 100)}, "chat", []byte(textA)))
+	b := must(l.AddLot("web", []byte(textB)))
+	must(l.Remember([]byte(textM1), Leg{a}, Leg{b}))
+	must(l.Recall(b, Fair, Erase))
+	expectOnDisk(t, dir, []string{textB}, []string{textA, textM1})
+	setNow(t, t0+200)
+	if n := must(l.Expire()); n != 1 {
+		t.Fatalf("Expire recalled %d, want 1", n)
+	}
+	expectOnDisk(t, dir, []string{textB, textM1}, []string{textA})
 }

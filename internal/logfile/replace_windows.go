@@ -20,11 +20,13 @@ import (
 //
 // If the close or the rename fails, the old segment is still on disk
 // unchanged: it is reopened and put back, and the log stays usable. A
-// rename also fails while another handle has the segment open, such as
-// a Verify running at the same moment; the erase then reports the error
-// and the next Open retries it.
+// rename also fails while another handle has the segment open, so it first
+// waits for a running Verify, and writes wait with it. For a handle of
+// another program, the erase reports the error and the next Open retries it.
 func (l *Log) replaceSegment(n int, tmp string, flag int, install func()) error {
 	path := filepath.Join(l.dir, segmentName(n))
+	l.checking.Lock()
+	defer l.checking.Unlock()
 	l.mu.Lock()
 	defer l.mu.Unlock()
 

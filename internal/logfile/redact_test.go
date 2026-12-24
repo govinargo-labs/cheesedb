@@ -161,3 +161,41 @@ func TestRedactWhileReadingAndAppending(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// TestRedactDuringVerify: a Verify has the segment files open, which must
+// not make a redaction at the same moment fail (it did on Windows).
+func TestRedactDuringVerify(t *testing.T) {
+	const n = 24
+	dir := t.TempDir()
+	var data []string
+	for i := range n {
+		data = append(data, big("text-"+string(rune('a'+i))))
+	}
+	writeLog(t, dir, small, data...)
+	l, _, _ := mustOpen(t, dir, small)
+	defer l.Close()
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Go(func() {
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				if _, err := l.Verify(); err != nil {
+					t.Errorf("Verify during redactions: %v", err)
+					return
+				}
+			}
+		})
+	}
+	for id := uint64(1); id <= n; id++ {
+		if err := l.Redact([]uint64{id}); err != nil {
+			t.Errorf("Redact(%d) during Verify: %v", id, err)
+		}
+	}
+	close(stop)
+	wg.Wait()
+}

@@ -9,12 +9,15 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 	"unicode/utf8"
 
 	"github.com/govinargo-labs/cheesedb"
+	"github.com/govinargo-labs/cheesedb/internal/memkind"
 )
 
 // errBadRequest is a request the server itself refuses (bad JSON, a
@@ -23,6 +26,19 @@ var errBadRequest = errors.New("bad request")
 
 func badRequest(format string, a ...any) error {
 	return fmt.Errorf("%w: %s", errBadRequest, fmt.Sprintf(format, a...))
+}
+
+// guardedSourceType is the form of source_type when a guard is set. The
+// source type is shown to models too, so it may not carry a sentence.
+var guardedSourceType = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,32}$`)
+
+// argProblem turns an argument error from the engine into a bad request
+// without the package prefix, so the message reads as plain words.
+func argProblem(err error) error {
+	if errors.Is(err, cheesedb.ErrBadArgument) {
+		return badRequest("%s", strings.TrimPrefix(err.Error(), cheesedb.ErrBadArgument.Error()+": "))
+	}
+	return err
 }
 
 // routes lists every route. {name} is always an index name and {id} a
@@ -84,6 +100,12 @@ func (s *Server) addLot(w http.ResponseWriter, r *http.Request, a *cheesedb.Agen
 		return
 	}
 	data, err := in.bytes()
+	if err == nil && GuardOf(r) != nil && !guardedSourceType.MatchString(in.SourceType) {
+		err = badRequest("with a guard on, source_type is a short name: up to 32 letters, digits, _ . : or -, with no spaces, such as web_page")
+	}
+	if err == nil {
+		err = guard(r, data)
+	}
 	if err == nil {
 		var id cheesedb.ID
 		id, err = a.AddLot(in.SourceType, data)
@@ -98,29 +120,40 @@ func (s *Server) addLot(w http.ResponseWriter, r *http.Request, a *cheesedb.Agen
 func (s *Server) remember(w http.ResponseWriter, r *http.Request, a *cheesedb.Agent) {
 	var in struct {
 		content
-		Legs    []cheesedb.Leg `json:"legs"`
-		Summary bool           `json:"summary"` // the text summarizes the ids in its one leg
+		Legs []cheesedb.Leg `json:"legs"`
+		// Kind says what the memory is: memory (default), summary (the text
+		// summarizes the ids in its one leg), update or duplicate. The last
+		// two need Replaces.
+		Kind string `json:"kind"`
+		// Replaces: older memories this one updates or repeats. They are
+		// hidden as outdated (RecallWith, reason Outdated), not removed.
+		Replaces []cheesedb.ID `json:"replaces"`
 	}
 	if !s.readJSON(w, r, &in) {
 		return
 	}
 	data, err := in.bytes()
-	if err == nil && in.Summary && len(in.Legs) != 1 {
-		err = badRequest("a summary takes its sources as one leg, e.g. [[3,4,5]]")
+	var kind memkind.Kind
+	if err == nil {
+		kind, err = memkind.Parse(in.Kind)
+	}
+	if err == nil {
+		err = memkind.Check(kind, in.Legs, in.Replaces)
+	}
+	if err == nil {
+		err = guard(r, data)
 	}
 	if err == nil {
 		var id cheesedb.ID
-		if in.Summary {
-			id, err = a.Summarize(data, in.Legs[0]...)
-		} else {
-			id, err = a.Remember(data, in.Legs...)
-		}
+		// memkind.Do checks what replaces names before it writes, so a bad
+		// id leaves nothing behind.
+		id, err = memkind.Do(a, kind, data, in.Legs, in.Replaces)
 		if err == nil {
 			writeJSON(w, http.StatusOK, map[string]any{"id": id})
 			return
 		}
 	}
-	s.writeErr(w, err)
+	s.writeErr(w, argProblem(err))
 }
 
 // active pages through the live memories, newest first: ?limit=n (default
@@ -222,6 +255,12 @@ func (s *Server) get(w http.ResponseWriter, r *http.Request, a *cheesedb.Agent) 
 	}
 	if it.RecalledBecause != 0 {
 		out["recalled_because"] = it.RecalledBecause
+	}
+	if it.OutdatedRecord != 0 {
+		out["outdated_record"] = it.OutdatedRecord // recall it (action retract) to undo
+		if it.OutdatedBy != 0 {
+			out["outdated_by"] = it.OutdatedBy
+		}
 	}
 	if it.Expired {
 		out["expired"] = true
@@ -329,7 +368,7 @@ func kindName(k cheesedb.Kind) string {
 type recallIn struct {
 	ID     cheesedb.ID `json:"id"`
 	Mode   string      `json:"mode"`
-	Reason string      `json:"reason"`
+	Action string      `json:"action"`
 	// Because: the lot or memory that showed the item was wrong, kept
 	// with the recall for good (RecallOptions.Cause). Optional.
 	Because cheesedb.ID `json:"because"`
@@ -364,14 +403,17 @@ func (s *Server) recall(w http.ResponseWriter, r *http.Request, a *cheesedb.Agen
 		s.writeErr(w, err)
 		return
 	}
+	// No default, like mode: a recall cannot be undone, so the caller
+	// says what it means. Recalling an outdated record (outdated_record in
+	// an item) takes "retract" and only shows its memory again.
 	var reason cheesedb.Reason
-	switch in.Reason {
-	case "untrusted":
+	switch in.Action {
+	case "retract":
 		reason = cheesedb.Untrusted
-	case "erase":
+	case "retract_and_erase":
 		reason = cheesedb.Erase
 	default:
-		s.writeErr(w, badRequest(`reason must be "untrusted" or "erase"`))
+		s.writeErr(w, badRequest(`action must be "retract" (text kept until compaction) or "retract_and_erase" (text deleted now)`))
 		return
 	}
 	o := cheesedb.RecallOptions{Cause: in.Because}
@@ -385,7 +427,7 @@ func (s *Server) recall(w http.ResponseWriter, r *http.Request, a *cheesedb.Agen
 	}
 	removed := res.Removed
 	// Summaries that lost a source, with the sources left: the caller
-	// may write new ones (POST /v1/memories with summary true). cheesedb
+	// may write new ones (POST /v1/memories with kind "summary"). cheesedb
 	// writes none itself.
 	type rewrite struct {
 		Summary cheesedb.ID   `json:"summary"`
@@ -404,8 +446,8 @@ func (s *Server) wouldRecall(w http.ResponseWriter, r *http.Request, a *cheesedb
 	if !s.readJSON(w, r, &in) {
 		return
 	}
-	if in.Reason != "" {
-		s.writeErr(w, badRequest("a preview takes no reason"))
+	if in.Action != "" {
+		s.writeErr(w, badRequest("a preview takes no action"))
 		return
 	}
 	mode, err := in.mode()

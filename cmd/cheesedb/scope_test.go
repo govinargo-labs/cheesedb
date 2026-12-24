@@ -65,9 +65,9 @@ func TestScopeCommandLine(t *testing.T) {
 	}{
 		{[]string{"--scope", "globex", "get", "bot", "5"}, cheesedb.ErrUnknownID},
 		{[]string{"--scope", "globex", "remember", "bot", "stolen", "5"}, cheesedb.ErrUnknownID},
-		{[]string{"--scope", "globex", "recall", "bot", "5", "fair", "erase"}, cheesedb.ErrUnknownID},
+		{[]string{"--scope", "globex", "recall", "bot", "5", "fair", "retract_and_erase"}, cheesedb.ErrUnknownID},
 		{[]string{"--scope", "acme", "remember", "bot", "no cite given", "4"}, cheesedb.ErrUnknownID},
-		{[]string{"--scope", "acme", "--cite", "policies", "recall", "bot", "4", "fair", "untrusted"}, cheesedb.ErrUnknownID},
+		{[]string{"--scope", "acme", "--cite", "policies", "recall", "bot", "4", "fair", "retract"}, cheesedb.ErrUnknownID},
 		{[]string{"--scope", "acme", "compact", "bot"}, cheesedb.ErrNeedRoot},
 		{[]string{"--scope", "acme", "scope", "bot", "acme/x", "plain"}, cheesedb.ErrNeedRoot},
 		{[]string{"--scope", "Acme", "get", "bot", "5"}, cheesedb.ErrBadArgument},

@@ -75,6 +75,8 @@ cheesedb/             module github.com/govinargo-labs/cheesedb
                       browser checks (Origin, Host). warm.go keeps recently used agents
                       open between requests (in RAM; idle and least-recently-used ones
                       close). Never calls a model: vectors arrive in the request.
+                      Options.Guard (set by `serve --guard`, nil otherwise, in RAM)
+                      checks new text before it is stored.
                       GET /v1/items/{id} withholds a recalled item's text (withheld:
                       true); POST /v1/recall takes "because" (the cause) and "expect"
                       (refused with 409 changed if the removal is no longer that).
@@ -247,7 +249,9 @@ Ledger
   │
   ▼
 Agent gets the ids of the memories that died
-(Untrusted: their content stays on disk until Compact)
+(Untrusted: their content stays on disk until Compact, except what an
+ earlier Erase covers: a memory that had outlived an erased source through
+ another one is erased as soon as it dies)
 ```
 
 **Maintain: `Compact`** (only when called; automatic compaction is planned)
@@ -547,6 +551,8 @@ nodes        per node: kind and flags (dead, content erased) in one byte;
 erase        the erase targets (ids recalled with Erase)
 causes       per recalled item that has one, in id order: the item, the RECALL
              record that removed it, and the cause (see section 4)
+outdated     per hidden memory, in id order: the memory, the outdated RECALL
+             record that hides it, and the newer memory (0 = retired)
 crc          CRC-32C over everything before it
 ```
 
@@ -615,8 +621,12 @@ offset  size  field
 ```
 LOT     scope, expires, then the source type text (1-255 bytes, UTF-8)
 MEMORY  scope, expires, role (1 byte: 0 memory, 1 summary), then legCount, then per leg: parentCount, parent ids (sorted ascending)
-RECALL  target id, mode (1 = Fair, 2 = Strict), reason (1 = untrusted, 2 = erase, 3 = expired),
-        cause (id of the lot or memory that showed the target was wrong, 0 = none)
+RECALL  target id, mode (1 = Fair, 2 = Strict), reason (1 = untrusted, 2 = erase, 3 = expired, 4 = outdated),
+        cause (id of the lot or memory that showed the target was wrong, 0 = none;
+        for outdated, the newer memory that replaces the target, 0 = retired).
+        An outdated recall kills nothing: the memory stays alive and readable but leaves
+        Active and Search while its replacement is alive. A Fair untrusted recall whose
+        target is an outdated RECALL record undoes it.
 SCOPE   parent (id of a SCOPE record, 0 = root), kind (1 byte: 1 plain, 2 tenant, 3 shared)
         content: the scope's name, e.g. "acme" (so an erase can remove it)
 
@@ -952,8 +962,9 @@ A scope is a filter the caller chooses, not a permission: whoever holds the agen
 A summary is a memory with role 1 (`RoleSummary`), written by `Agent.Summarize(text, sources...)`: one leg holding every source, so recalling any one source removes it. That is on purpose: the summary holds text from that source.
 
 - **Recall cause.** A RECALL record may name a cause: the lot or memory that showed its target was wrong, such as the user's correction (`RecallOptions.Cause`, the MCP `recall` argument `because`, `"because"` on `POST /v1/recall`, `cheesedb recall ... because <id>`). It is a uvarint in the RECALL structure, so it survives every erase and is covered by the chain hash. Live, the cause must be a lot or memory the handle can see, alive and not expired, not the target, and not removed by the recall itself; replay refuses a cause that is not a lot or memory, is the target, is not older than the RECALL, or sits on the erase of a scope. In memory, `state.causes` maps each recalled item to the first RECALL of it that gave a cause (later recalls of a dead item change nothing), only for recalls with a cause, so it stays small; the snapshot stores it. `Get` reports it as `Item.RecalledBecause` (HTTP `recalled_because`), and a scoped handle is not told a cause outside its view. A memory that died only through the cascade has no cause of its own.
+- **Outdated.** A RECALL record with reason 4 hides a memory that was right but is no longer current, without killing it: the cause is the newer memory that replaces it, or 0 to retire it (`remember` with `kind` `update` or `duplicate` and `replaces`: MCP, `POST /v1/memories`, `cheesedb remember --kind ... --replaces`, all through `internal/memkind`, which uses only the public API; `update` and `duplicate` are stored the same way, on their own legs only; nothing new on disk). Live, the target must be a live memory the handle may write, not already hidden; the newer memory must be alive, visible, not hidden itself (so no loops), and something the target's scope may depend on (a memory in a tenant cannot hide one outside it); the mode must be Fair. Nothing cascades: the hidden memory stays alive for its children and readable through `Get` and `Trace` (`Item.OutdatedRecord`, `Item.OutdatedBy`), and leaves `Active`, `ActiveWhere` and `Search` while its replacement is alive. If the replacement dies, it shows again with no record. A Fair untrusted recall whose target is the outdated RECALL record undoes it. In memory, `state.outdated` maps each hidden memory to its RECALL record and replacement, only for hidden ones, so it stays small; the snapshot stores it. Replay refuses an outdated recall of a lot, a non-Fair one, and an undo of anything but a current outdated record.
 - **Role byte.** One byte in the MEMORY structure, kept forever and covered by the chain hash: 0 = memory, 1 = summary. Other values are free for later roles without a layout change; a value this version does not know is refused as malformed. It says what a memory *is*; whether it is alive comes from recalls and the clock, as before. In memory it is `node.role`, in padding the node already had (still 64 bytes); the snapshot stores it per memory.
-- **Rewriting.** After a recall, `Agent.Rewritable(recalled, removed)` lists the summaries among the removed that still have live sources the handle can see (the recalled id itself is left out). The old summary stays dead; recall is permanent. **cheesedb never writes the new summary and never calls a model for it.** It only reports: the MCP `recall` reply tells the model which sources are left and to store a new summary with `remember`, `summary: true`; `POST /v1/recall` answers a `rewrite` list (`{"summary", "sources"}`); `cheesedb recall` prints the `cheesedb remember --summary` line to run.
+- **Rewriting.** After a recall, `Agent.Rewritable(recalled, removed)` lists the summaries among the removed that still have live sources the handle can see (the recalled id itself is left out). The old summary stays dead; recall is permanent. **cheesedb never writes the new summary and never calls a model for it.** It only reports: the MCP `recall` reply tells the model which sources are left and to store a new summary with `remember`, `kind: "summary"`; `POST /v1/recall` answers a `rewrite` list (`{"summary", "sources"}`); `cheesedb recall` prints the `cheesedb remember --kind summary` line to run.
 - **No link from new to old.** The new summary is an ordinary write with its own legs; nothing records that it replaces the old one. So the list is only known at recall time: a later call cannot tell which summaries were already rewritten.
 
 

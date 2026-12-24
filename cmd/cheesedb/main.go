@@ -113,10 +113,18 @@ Sources and memories
   cheesedb remember <agent> "<text>" <legs>  add a memory; each leg is ids joined
                                               by commas: "1 2" = from 1 OR 2,
                                               "4,5" = needs 4 AND 5
-  cheesedb remember --summary <agent> "<text>" <ids>
+  cheesedb remember --kind summary <agent> "<text>" <ids>
                                               add a summary of ids joined by commas,
                                               e.g. 3,4,5; if one is recalled, recall
                                               lists the rest to write a new summary from
+  cheesedb remember --kind update --replaces <ids> <agent> "<text>" <legs>
+                                              the new memory is newer than older ones (ids
+                                              joined by commas): they leave active and search
+                                              but are kept; recall the record get shows to undo
+  cheesedb remember --kind duplicate --replaces <ids> <agent> "<text>" <legs>
+                                              the same fact from a new source: the older ones
+                                              are hidden too, and the new memory also stays
+                                              alive as long as they are
 
 Looking
   cheesedb show <agent>                       every lot and memory: alive? erased? text
@@ -135,7 +143,8 @@ Search by meaning (needs an embedding model in <home>/llm.conf; see embed.go)
   cheesedb index <agent> [drop <name>]        list the agent's indexes, or drop one
 
 Removing
-  cheesedb recall <agent> <id> fair|strict untrusted|erase [because <id>]
+  cheesedb recall <agent> <id> fair|strict retract|retract_and_erase [because <id>]
+                                              retract keeps the text on disk until compact;
                                               "because 12": lot or memory 12 (a correction,
                                               say) is why; kept with the recall for good
   cheesedb forget <agent> "<what>"            find the memory closest in meaning, show what
@@ -479,7 +488,7 @@ func run(args []string) error {
 		case len(args) == 5 && args[3] == "because":
 			because = args[4]
 		case len(args) != 3:
-			return errors.New("recall needs <agent> <id> fair|strict untrusted|erase [because <id>]")
+			return errors.New("recall needs <agent> <id> fair|strict retract|retract_and_erase [because <id>]")
 		}
 		return recall(a, name, args[0], args[1], args[2], because)
 	case "expire":
@@ -699,6 +708,12 @@ func printItem(it cheesedb.Item) {
 	if it.RecalledBecause != 0 {
 		state = fmt.Sprintf("DEAD (because of %d)", it.RecalledBecause)
 	}
+	if it.OutdatedRecord != 0 {
+		state = fmt.Sprintf("alive, outdated by record %d", it.OutdatedRecord)
+		if it.OutdatedBy != 0 {
+			state += fmt.Sprintf(", see %d", it.OutdatedBy)
+		}
+	}
 	text := fmt.Sprintf("%q", it.Data)
 	if it.Redacted {
 		text = "(text erased from disk)"
@@ -781,15 +796,22 @@ func recall(a *cheesedb.Agent, name, idArg, modeArg, reasonArg, becauseArg strin
 		}
 	}
 	mode := map[string]cheesedb.Mode{"fair": cheesedb.Fair, "strict": cheesedb.Strict}[modeArg]
-	reason := map[string]cheesedb.Reason{"untrusted": cheesedb.Untrusted, "erase": cheesedb.Erase}[reasonArg]
+	reason := map[string]cheesedb.Reason{"retract": cheesedb.Untrusted, "retract_and_erase": cheesedb.Erase}[reasonArg]
 	if mode == 0 || reason == 0 {
-		return errors.New("recall needs fair|strict and untrusted|erase")
+		return errors.New("recall needs fair|strict and retract|retract_and_erase")
 	}
 	res, err := a.RecallWith(cheesedb.ID(id), mode, reason, cheesedb.RecallOptions{Cause: cheesedb.ID(cause)})
 	if err != nil {
 		return err
 	}
 	removed := res.Removed
+	if reason == cheesedb.Untrusted && len(removed) == 0 && res.Elsewhere == 0 {
+		// Perhaps an outdated record, whose recall removes nothing: say what changed.
+		if _, err := a.Get(cheesedb.ID(id)); errors.Is(err, cheesedb.ErrUnknownID) {
+			fmt.Printf("recalled outdated record %d; the memory it hid shows again\n", id)
+			return nil
+		}
+	}
 	fmt.Printf("recalled %d; memories removed: %v\n", id, removed)
 	if res.Elsewhere > 0 {
 		fmt.Printf("also removed %d outside this scope\n", res.Elsewhere)
@@ -810,10 +832,10 @@ func recall(a *cheesedb.Agent, name, idArg, modeArg, reasonArg, becauseArg strin
 			ids[i] = fmt.Sprint(s)
 		}
 		fmt.Printf("summary %d lost a source; %d left: %v. To replace it, write a new summary of them:\n"+
-			"  cheesedb%s remember --summary %s \"<new summary>\" %s\n", r.Summary, len(r.Sources), r.Sources, where, name, strings.Join(ids, ","))
+			"  cheesedb%s remember --kind summary %s \"<new summary>\" %s\n", r.Summary, len(r.Sources), r.Sources, where, name, strings.Join(ids, ","))
 	}
 	if reason == cheesedb.Untrusted {
-		fmt.Println("(untrusted: their text is still on disk until `compact`; try `find`)")
+		fmt.Println("(retract: their text is still on disk until `compact`; try `find`)")
 	}
 	return nil
 }

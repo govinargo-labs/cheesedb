@@ -53,7 +53,7 @@ run ask $A "Can the user eat the satay at Spice Garden?"
 pause
 
 say "5. The web page was wrong. Recall it, and erase its text"
-run recall $A 3 fair erase
+run recall $A 3 fair retract_and_erase
 pause
 
 say "6. Everything learned from it is gone"
@@ -66,7 +66,7 @@ run find $A "peanut-free"
 pause
 
 say "8. True facts survive: drop the user's message, the doctor's note still backs the allergy"
-run recall $A 1 fair erase
+run recall $A 1 fair retract_and_erase
 run active $A
 run ask $A "Can the user eat peanuts?"
 pause

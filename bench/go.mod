@@ -1,6 +1,6 @@
 module github.com/govinargo-labs/cheesedb/bench
 
-go 1.26.11
+go 1.26.12
 
 require (
 	github.com/govinargo-labs/cheesedb v0.0.0

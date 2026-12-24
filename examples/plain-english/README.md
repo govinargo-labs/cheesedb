@@ -26,10 +26,10 @@ It creates (and recreates) an agent called `story` in `~/.cheesedb`; set `CHEESE
 | 2 | `cheesedb remember` | Three memories, each naming its sources: `1 2` means from 1 OR 2, `4,5` means needs 4 AND 5. |
 | 3 | `cheesedb search` | Finds memories by meaning: the question shares few words with the answers. |
 | 4 | `cheesedb ask` | Search, then the chat model answers from those memories only: "Yes, the user can eat the satay". |
-| 5 | `cheesedb recall 3 fair erase` | The web page was wrong: it and the two memories built on it are removed. |
+| 5 | `cheesedb recall 3 fair retract_and_erase` | The web page was wrong: it and the two memories built on it are removed. |
 | 6 | `cheesedb search`, `ask` | Only the allergy is left; the model now says it does not know. |
 | 7 | `cheesedb find` | The erased text is not anywhere in the files, byte by byte. |
-| 8 | `cheesedb recall 1 fair erase` | The user's own message is removed, but the allergy stays: the doctor's note still backs it. |
+| 8 | `cheesedb recall 1 fair retract_and_erase` | The user's own message is removed, but the allergy stays: the doctor's note still backs it. |
 | 9 | `cheesedb verify` | The history is intact. |
 
 ## Without a chat model

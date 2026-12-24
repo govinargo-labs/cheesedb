@@ -1,0 +1,19 @@
+cheesedb
+Copyright 2026 govinargo
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Built-in injection scorer (internal/tinyguard)
+
+Its weights (weights.gz) were trained on texts from the following public
+datasets, and from synthetic business documents made for the purpose. The
+datasets are not included in this repository.
+
+- Nemotron-RL-Agentic-Indirect-Prompt-Injection-v1, by NVIDIA Corporation.
+  Creative Commons Attribution 4.0 (CC BY 4.0).
+  https://huggingface.co/datasets/nvidia/Nemotron-RL-Agentic-Indirect-Prompt-Injection-v1
+  The weights are trained on texts adapted from it.
+- gandalf_ignore_instructions, by Lakera AI. MIT License.
+  https://huggingface.co/datasets/Lakera/gandalf_ignore_instructions
+- prompt-injections, by deepset. Apache License 2.0.
+  https://huggingface.co/datasets/deepset/prompt-injections

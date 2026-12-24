@@ -1,0 +1,4 @@
+# The guard model files are hashed byte for byte (internal/tinyguard/tinyguard_test.go),
+# so git must never change their line endings on checkout (Windows does by default).
+internal/tinyguard/params.json -text
+internal/tinyguard/testdata/parity.jsonl -text

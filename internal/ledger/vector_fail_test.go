@@ -537,3 +537,23 @@ func TestIndexRacesDrop(t *testing.T) {
 	close(stop)
 	wg.Wait()
 }
+
+// DropIndex waits while a check has the index's files open: Windows cannot
+// rename the folder under it.
+func TestDropIndexWaitsForVerify(t *testing.T) {
+	l, _, _ := newIndexed(t)
+	defer l.Close()
+	ix := l.indexes["default"]
+	ix.files.RLock() // as VerifyIndex does
+	done := make(chan error, 1)
+	go func() { done <- l.DropIndex("default") }()
+	select {
+	case err := <-done:
+		t.Fatalf("dropped during a check: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	ix.files.RUnlock()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}

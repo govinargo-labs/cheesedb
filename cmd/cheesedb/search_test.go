@@ -177,7 +177,7 @@ func TestAskSendsSearchResults(t *testing.T) {
 	}
 
 	for _, args := range [][]string{
-		{"recall", "alice", "2", "fair", "erase"},
+		{"recall", "alice", "2", "fair", "retract_and_erase"},
 		{"ask", "alice", "is it raining?", "1"},
 	} {
 		if err := run(args); err != nil {

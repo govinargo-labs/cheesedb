@@ -55,9 +55,9 @@ func TestRecallCodeFitsOnlyItsPreview(t *testing.T) {
 	code := confirmCode(preview)
 
 	for _, args := range []string{
-		`{"id":3,"mode":"strict"}`, // another mode
-		`{"id":3,"erase":false}`,   // another reason
-		`{"id":2}`,                 // another target
+		`{"id":3,"mode":"strict"}`,    // another mode
+		`{"id":3,"action":"retract"}`, // another reason
+		`{"id":2}`,                    // another target
 	} {
 		out, err := Call(h, "recall", []byte(withConfirm(args, code)))
 		if err != nil || !strings.HasPrefix(out, "Nothing recalled: that confirm code does not fit") {

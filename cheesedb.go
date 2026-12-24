@@ -85,6 +85,7 @@ const (
 	Untrusted  = ledger.Untrusted
 	Erase      = ledger.Erase
 	Expired    = ledger.Expired
+	Outdated   = ledger.Outdated // hides a memory a newer one replaces; see RecallWith
 	KindLot    = record.TypeLot
 	KindMemory = record.TypeMemory
 
@@ -873,7 +874,7 @@ func (a *Agent) RecallCount(id ID, m Mode, r Reason) (RecallResult, error) {
 	if err != nil {
 		return RecallResult{}, err
 	}
-	if err := a.check(l, id, true); err != nil {
+	if err := a.check(l, recallScope(l, id), true); err != nil {
 		return RecallResult{}, err
 	}
 	removed, err := l.Recall(id, m, r)
@@ -901,12 +902,19 @@ type RecallOptions struct {
 
 // RecallWith is RecallCount with options: a cause to record, and what the
 // recall is expected to remove.
+//
+// With reason Outdated (mode Fair) it removes nothing: it hides memory id
+// from Active and Search, because the newer memory o.Cause replaces it, or
+// retires it if o.Cause is 0. The memory stays alive and readable, and
+// shows again if o.Cause is later recalled. Get reports the RECALL record
+// that hides it (Item.OutdatedRecord); recalling that record (Fair,
+// Untrusted) undoes the outdate.
 func (a *Agent) RecallWith(id ID, m Mode, r Reason, o RecallOptions) (RecallResult, error) {
 	l, err := a.ledger()
 	if err != nil {
 		return RecallResult{}, err
 	}
-	if err := a.check(l, id, true); err != nil {
+	if err := a.check(l, recallScope(l, id), true); err != nil {
 		return RecallResult{}, err
 	}
 	if o.Cause != 0 {
@@ -923,6 +931,15 @@ func (a *Agent) RecallWith(id ID, m Mode, r Reason, o RecallOptions) (RecallResu
 	}
 	removed, err := l.RecallWith(id, m, r, o.Cause, ok)
 	return a.split(l, removed), err
+}
+
+// recallScope is the item whose scope decides whether a handle may recall
+// id: id itself, or, for an Outdated RECALL record, the memory it hides.
+func recallScope(l *ledger.Ledger, id ID) ID {
+	if t := l.OutdatedTarget(id); t != 0 {
+		return t
+	}
+	return id
 }
 
 // split divides removed into what a sees and a count of the rest.
@@ -1042,6 +1059,9 @@ func (a *Agent) limit(l *ledger.Ledger, it Item) Item {
 	it.Legs = legs
 	if it.RecalledBecause != 0 && a.check(l, it.RecalledBecause, false) != nil {
 		it.RecalledBecause = 0 // a cause outside the view stays unnamed, like a parent
+	}
+	if it.OutdatedBy != 0 && a.check(l, it.OutdatedBy, false) != nil {
+		it.OutdatedBy = 0 // the same for a replacement outside the view
 	}
 	return it
 }

@@ -24,6 +24,7 @@ import (
 	"github.com/govinargo-labs/cheesedb"
 	"github.com/govinargo-labs/cheesedb/internal/private"
 	"github.com/govinargo-labs/cheesedb/internal/server"
+	"github.com/govinargo-labs/cheesedb/internal/tools"
 )
 
 const serveUsage = `use: cheesedb serve [flags]
@@ -48,6 +49,10 @@ the same store wait for it to stop.
                         for apps that connect to a URL; the agent token goes
                         in the Authorization header, as for /v1. No search:
                         the server never calls an embedding model
+  --guard               check the text of every new lot and memory with the
+                        guard set in llm.conf, and refuse a flagged one.
+                        Off by default; nobody is asked and nothing
+                        overrides it
   --admin-key <file>    file holding the admin token's hash; turns on the
                         routes that create and delete agents
   --init                with --admin-key: create that file, print the admin
@@ -60,6 +65,7 @@ type serveConfig struct {
 	tlsAuto, tlsHosts string
 	adminKey          string
 	init, quiet, mcp  bool
+	guard             bool
 }
 
 func serveCommand(args []string) error {
@@ -77,6 +83,7 @@ func serveCommand(args []string) error {
 	fl.BoolVar(&c.init, "init", false, "")
 	fl.BoolVar(&c.quiet, "quiet", false, "")
 	fl.BoolVar(&c.mcp, "mcp", false, "")
+	fl.BoolVar(&c.guard, "guard", false, "")
 	err := fl.Parse(args)
 	if errors.Is(err, flag.ErrHelp) {
 		fmt.Println(serveUsage)
@@ -98,6 +105,27 @@ func serveCommand(args []string) error {
 		fmt.Fprintf(os.Stderr, "cheesedb %s serving %s on %s (Ctrl-C to stop)\n",
 			version(), c.dir, strings.Join(where, " and "))
 	})
+}
+
+// serveGuard is the guard `serve --guard` uses: the one llm.conf sets up,
+// or nil without the flag. Asked for a guard that is not set up, serve does
+// not start: it would store everything unchecked.
+func serveGuard(on bool, logw io.Writer) (func(string) (bool, error), error) {
+	h, err := withGuard(tools.Host{})
+	if !on {
+		// A wrong guard setting does not stop a server that did not ask.
+		if err == nil && h.Guard != nil {
+			fmt.Fprintln(logw, "note: a guard is set in llm.conf, but serve checks nothing without --guard")
+		}
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if h.Guard == nil {
+		return nil, errors.New("--guard needs a guard: put guard = tiny (the built-in scorer), guard_url or guard_base_url in llm.conf; guard = off turns it off")
+	}
+	return h.Guard, nil
 }
 
 // initAdminKey creates the admin key file and prints the admin token once.
@@ -230,6 +258,11 @@ func runServer(ctx context.Context, c serveConfig, logw io.Writer, ready func([]
 	if !c.quiet {
 		opts.Log = logw
 	}
+	guard, err := serveGuard(c.guard, logw)
+	if err != nil {
+		return err
+	}
+	opts.Guard = guard
 	if c.mcp {
 		opts.AgentRoutes = mcpRoutes(opts.Log)
 	}

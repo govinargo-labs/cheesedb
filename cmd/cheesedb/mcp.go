@@ -24,10 +24,12 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strconv"
 	"time"
 
 	"github.com/govinargo-labs/cheesedb"
+	"github.com/govinargo-labs/cheesedb/internal/tinyguard"
 	"github.com/govinargo-labs/cheesedb/internal/tools"
 )
 
@@ -61,7 +63,93 @@ func mcpCommand(name string) error {
 	if err != nil {
 		return err
 	}
-	return serveMCP(os.Stdin, os.Stdout, host(open, emb))
+	h, err := withGuard(host(open, emb))
+	if err != nil {
+		return err
+	}
+	return serveMCP(os.Stdin, os.Stdout, h)
+}
+
+// withGuard adds the injection guard to h when llm.conf sets one up. It is
+// off unless set. add_lot and remember then check every text, and ask the
+// person before storing one that is flagged. The guard is pluggable: any
+// model can be attached, and none ships on by default.
+//
+//	guard = tiny      the small built-in scorer (internal/tinyguard)
+//	guard_url         any model behind a small HTTP contract (guardhttp.go)
+//	guard_base_url    a llama-server running the cheeselm model (guard.go)
+//
+// guard_url and guard_base_url are two ways to attach a model, so only one
+// can be set. A model alone checks every text. With guard = tiny too, the
+// scorer checks every text and only a text it flags goes on to the model;
+// the person is asked only if the model flags it too. guard = off turns
+// everything off, whatever else is set.
+func withGuard(h tools.Host) (tools.Host, error) {
+	mode, err := guardMode()
+	if err != nil {
+		return h, err
+	}
+	if mode == "off" {
+		return h, nil
+	}
+	var model func(string) (bool, error)
+	g, err := newGuard()
+	if err != nil {
+		return h, err
+	}
+	hg, err := newHTTPGuard()
+	if err != nil {
+		return h, err
+	}
+	switch {
+	case g != nil && hg != nil:
+		return h, errors.New("guard_base_url and guard_url are both set: choose one model")
+	case g != nil:
+		model = g.Check
+	case hg != nil:
+		model = hg.Check
+	}
+	switch {
+	case mode == "tiny" && model != nil:
+		h.Guard = cascade(tinyguard.New().Check, model)
+	case mode == "tiny":
+		h.Guard = tinyguard.New().Check
+	case model != nil:
+		h.Guard = model
+	}
+	return h, nil
+}
+
+// cascade runs first on every text and second only on a text first flags.
+// A text first lets through is never sent to second. When second cannot
+// answer, the flag from first stands, so the person is asked.
+func cascade(first, second func(text string) (bool, error)) func(text string) (bool, error) {
+	return func(text string) (bool, error) {
+		flagged, err := first(text)
+		if err != nil || !flagged {
+			return false, err
+		}
+		if confirmed, err := second(text); err == nil {
+			return confirmed, nil
+		}
+		return true, nil
+	}
+}
+
+// guardMode reads the "guard" setting: "" (not set), "tiny" or "off".
+func guardMode() (string, error) {
+	mode := os.Getenv(llmSettings["guard"])
+	if mode == "" {
+		conf, err := readConf(filepath.Join(homeDir, "llm.conf"))
+		if err != nil {
+			return "", err
+		}
+		mode = conf["guard"]
+	}
+	if mode != "" && mode != "tiny" && mode != "off" {
+		return "", fmt.Errorf("guard = %q: want tiny (the built-in scorer) or off; a model is attached with guard_url or guard_base_url", mode)
+	}
+	return mode, nil
 }
 
 // host gives the tools the agent and the embedding model, if there is one.
@@ -191,7 +279,7 @@ func (s *mcpSession) ask(question string) (bool, error) {
 			"requestedSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{"confirm": map[string]any{
-					"type": "boolean", "title": "Yes, recall it for good", "default": false,
+					"type": "boolean", "title": "Yes, go ahead", "default": false,
 				}},
 				"required": []string{"confirm"},
 			},

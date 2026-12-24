@@ -19,6 +19,7 @@ import (
 	"strings"
 
 	"github.com/govinargo-labs/cheesedb"
+	"github.com/govinargo-labs/cheesedb/internal/memkind"
 	"github.com/govinargo-labs/cheesedb/internal/tools"
 )
 
@@ -44,13 +45,54 @@ func agentHost(name string) (tools.Host, error) {
 	open := func() (*cheesedb.Store, *cheesedb.Agent, error) {
 		return openNoted(os.Stdout, name)
 	}
-	return host(open, emb), nil
+	return withGuard(host(open, emb))
 }
 
 // rememberCommand: cheesedb remember <agent> "<text>" <legs>...
 func rememberCommand(args []string) error {
-	summary := slices.Contains(args, "--summary")
-	args = slices.DeleteFunc(args, func(s string) bool { return s == "--summary" })
+	// --kind memory|summary|update|duplicate (default memory).
+	kind := ""
+	for i := 0; i < len(args); i++ {
+		name, val, hasVal := strings.Cut(args[i], "=")
+		if name == "--summary" {
+			return errors.New("--summary is now --kind summary, e.g. cheesedb remember --kind summary bot \"<text>\" 3,4,5")
+		}
+		if name != "--kind" {
+			continue
+		}
+		if !hasVal {
+			if i+1 >= len(args) {
+				return errors.New("--kind takes memory, summary, update or duplicate, e.g. --kind update")
+			}
+			val = args[i+1]
+			args = slices.Delete(args, i+1, i+2)
+		}
+		kind = val
+		args = slices.Delete(args, i, i+1)
+		i--
+	}
+	// --replaces 56,57: older memories this one updates or repeats (with
+	// --kind update or duplicate); they are hidden as outdated, not removed.
+	var replaces []uint64
+	for i := 0; i < len(args); i++ {
+		name, val, hasVal := strings.Cut(args[i], "=")
+		if name != "--replaces" {
+			continue
+		}
+		if !hasVal && i+1 < len(args) {
+			val = args[i+1]
+			args = slices.Delete(args, i+1, i+2)
+		}
+		args = slices.Delete(args, i, i+1)
+		i--
+		for _, f := range strings.Split(val, ",") {
+			id, err := strconv.ParseUint(f, 10, 64)
+			if err != nil || id == 0 {
+				return fmt.Errorf("--replaces takes memory ids joined by commas, e.g. --replaces 56,57; got %q", val)
+			}
+			replaces = append(replaces, id)
+		}
+	}
 	if len(args) < 3 {
 		return errors.New(`remember needs <agent> "<text>" and at least one <leg>`)
 	}
@@ -58,14 +100,21 @@ func rememberCommand(args []string) error {
 	if err != nil {
 		return err
 	}
-	if summary && len(legs) != 1 {
-		return errors.New(`remember --summary takes its sources as one list joined by commas, e.g. 3,4,5`)
+	if kind == string(memkind.Summary) && len(legs) != 1 {
+		return errors.New(`remember --kind summary takes its sources as one list joined by commas, e.g. 3,4,5`)
 	}
 	h, err := agentHost(args[0])
 	if err != nil {
 		return err
 	}
-	in, _ := json.Marshal(map[string]any{"text": args[1], "legs": legs, "summary": summary})
+	req := map[string]any{"text": args[1], "legs": legs}
+	if kind != "" {
+		req["kind"] = kind
+	}
+	if len(replaces) > 0 {
+		req["replaces"] = replaces
+	}
+	in, _ := json.Marshal(req)
 	out, err := tools.Call(h, "remember", in)
 	if err == nil {
 		fmt.Println(out)
