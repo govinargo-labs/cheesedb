@@ -105,7 +105,7 @@ go get github.com/govinargo-labs/cheesedb                          # the library
 go install github.com/govinargo-labs/cheesedb/cmd/cheesedb@latest  # the command
 ```
 
-Requires Go 1.26.11 or newer. Developed and tested on macOS; Linux runs the same tests in CI. Windows is not supported yet.
+Requires Go 1.26.12 or newer. Developed and tested on macOS; Linux runs the same tests in CI. Windows is not supported yet.
 
 For Python, install the released [Python client](#use-from-python) from PyPI. It talks to a running `cheesedb serve`, so you need the server too.
 
@@ -406,7 +406,7 @@ m2 = db.remember("Spice Garden's satay has no peanuts", [[page]])
 safe = db.remember("The satay at Spice Garden is safe for the user", [[m1, m2]])
 
 print(db.would_recall(page, "fair").removed)   # [m2, safe]: nothing is removed yet
-db.recall(page, "fair", "erase")               # the page was wrong: gone, text erased
+db.recall(page, "fair", "retract_and_erase")   # the page was wrong: gone, text erased
 print(db.active())                             # [m1]
 ```
 

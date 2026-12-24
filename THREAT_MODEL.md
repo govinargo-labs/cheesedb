@@ -160,7 +160,7 @@ Both are trusted like any service the user picks: a local one keeps the text on 
 ## Releases and the image
 
 - The Docker image (`ghcr.io/govinargo-labs/cheesedb`) runs the server as a non-root user on distroless Debian 13, with no shell. Before each push, an amd64 build of the image is scanned with Trivy, and a fixable HIGH or CRITICAL finding stops the image from being pushed (the arm64 image is not scanned separately). The pushed image is signed with cosign (keyless, through GitHub Actions); `.github/workflows/image.yml` shows how to check it with `cosign verify`. That check accepts only the workflow run on a release tag (`@refs/tags/v`), so an image built by a manual run from a branch does not pass it.
-- Every GitHub Action is pinned to a commit and the base images to a digest. The image is built with Go 1.26.11, and `go.mod` requires 1.26.11 or newer, which fixes known crashes in Go's HTTP server.
+- Every GitHub Action is pinned to a commit and the base images to a digest. The image is built with Go 1.26.12, and `go.mod` requires 1.26.12 or newer, which fixes known crashes in Go's HTTP server.
 - Not protected: a compromised GitHub account, Go toolchain or base image publisher. The signature shows the image came from this repository's workflow, not that the code in it is safe.
 
 ## Before any real-world use

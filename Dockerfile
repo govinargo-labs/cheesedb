@@ -23,7 +23,7 @@
 # Base images are pinned by digest as well as tag, so a changed or replaced
 # image on the registry cannot slip into a build. To update one, change
 # both: the digest is the multi-CPU index digest the registry reports.
-FROM golang:1.26.11@sha256:4165ee6bf3b7811fd7b40373290405c83d0167dcb87ee5f29c427cdcef45ff8f AS build
+FROM golang:1.26.12@sha256:32e4116251cf38ec753a68834050bf4c973d3fd6678ffc02a0d932d1bcd4b0f3 AS build
 WORKDIR /src
 COPY . .
 ARG VERSION=devel

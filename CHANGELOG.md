@@ -4,6 +4,7 @@ cheesedb follows [semantic versioning](https://semver.org). Until v1.0.0, the AP
 
 ## Unreleased
 
+- **Security: built with Go 1.26.12.** It fixes known bugs in Go's HTTP code. cheesedb now needs Go 1.26.12 or newer (`go.mod`), and the Docker image is built with it.
 - **Erasing, compacting or dropping a vector index during a check no longer fails on Windows.** They wait for a running `Verify` or `VerifyIndex`, which holds the files open.
 - **`cheesedb serve --guard`, off by default.** The server checks the text of every new lot and memory, over `/v1` and `/mcp`, with the guard set in `llm.conf`, and refuses a flagged one.
 - **An optional guard for poisoned text, off by default.** `add_lot` and `remember` over `cheesedb mcp` can check each text for instructions aimed at an AI before it is stored. Turn it on in `llm.conf`: `guard = tiny` (a small scorer built into the command, no server, no GPU), `guard_url` (any model behind a small HTTP contract) or `guard_base_url` (a llama-server), or the scorer first and a model for what it flags. `guard = off` turns everything off. A flagged text is not decided by the model: the app asks the person "Store it anyway?", and nothing is stored if they say no or cannot be asked. The pop-up checkbox for recall now also reads "Yes, go ahead". The built-in scorer is tuned for English (Chinese, Japanese, Korean and Thai are read by character); other languages will be improved from user reports, and a model is the better check for them. Measured numbers and limits are in BENCHMARKS.md.
