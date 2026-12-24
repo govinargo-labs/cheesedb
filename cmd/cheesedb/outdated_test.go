@@ -36,7 +36,7 @@ func TestRememberReplacesCommandLine(t *testing.T) {
 	}
 }
 
-// remember --kind duplicate hides the old memory and adds a leg for it.
+// remember --kind duplicate hides the old memory.
 func TestRememberDuplicateCommandLine(t *testing.T) {
 	withScopeHome(t)
 	for _, line := range [][]string{
@@ -50,7 +50,7 @@ func TestRememberDuplicateCommandLine(t *testing.T) {
 		}
 	}
 	out, err := cliOut(t, "remember", "--kind=duplicate", "--replaces", "2", "bot", "meeting is Tuesday", "3")
-	if err != nil || !strings.Contains(out, "memory 4; 2 is now outdated (record 5); this memory also stands on it") {
+	if err != nil || !strings.Contains(out, "memory 4; 2 is now outdated (record 5)") {
 		t.Fatalf("remember --kind duplicate: %q, %v", out, err)
 	}
 	if err := cli(t, "remember", "--kind", "update", "bot", "x", "3"); err == nil || !strings.Contains(err.Error(), "kind update needs replaces") {

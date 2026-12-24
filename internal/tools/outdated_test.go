@@ -72,22 +72,23 @@ func TestRememberReplacesRefused(t *testing.T) {
 	}
 }
 
-// A second source says the same thing: kind duplicate hides the old memory
-// and the new one also stands on it, so recalling the new source leaves
-// the fact alive, shown through the new memory.
+// A second source says the same thing: kind duplicate hides the old memory.
+// The new one stands on its own source only, so recalling that source
+// brings the old one back.
 func TestRememberDuplicate(t *testing.T) {
 	a := newAgent(t)
 	call(t, a, "add_lot", `{"source_type":"email","text":"meeting is Tuesday"}`) // 1
 	call(t, a, "remember", `{"text":"meeting is Tuesday","legs":[[1]]}`)         // 2
 	call(t, a, "add_lot", `{"source_type":"chat","text":"see you Tuesday"}`)     // 3
 	out := call(t, a, "remember", `{"text":"meeting is Tuesday","legs":[[3]],"kind":"duplicate","replaces":[2]}`)
-	if want := "memory 4; 2 is now outdated (record 5); this memory also stands on it"; out != want {
+	if want := "memory 4; 2 is now outdated (record 5)"; out != want {
 		t.Fatalf("remember: %q, want %q", out, want)
 	}
-	if out := call(t, a, "trace", `{"id":4}`); !strings.Contains(out, "3") || !strings.Contains(out, "2") {
-		t.Fatalf("trace 4 does not show both legs: %q", out)
+	call(t, a, "recall", `{"id":3}`)
+	if it, err := a.Get(4); err != nil || it.Alive {
+		t.Fatalf("memory 4 after recalling its source: %+v, %v, want dead", it, err)
 	}
-	if out := call(t, a, "list_memories", `{}`); !strings.Contains(out, "meeting is Tuesday") {
-		t.Fatalf("list: %q", out)
+	if it, err := a.Get(2); err != nil || !it.Alive || it.OutdatedRecord != 0 {
+		t.Fatalf("memory 2 after recalling the new source: %+v, %v, want shown again", it, err)
 	}
 }

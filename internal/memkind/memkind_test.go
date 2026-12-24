@@ -48,8 +48,8 @@ func TestDoUpdate(t *testing.T) {
 	}
 }
 
-// TestDoDuplicate: the same fact from a new source stands on the
-// new source or on the old memory, so it lives until both are gone.
+// TestDoDuplicate: the same fact from a new source stands on that source
+// only; if it is recalled, the older memory is shown again.
 func TestDoDuplicate(t *testing.T) {
 	setup := func(t *testing.T) (a *cheesedb.Agent, email, chat, old, nw cheesedb.ID) {
 		a = openRoot(t)
@@ -60,12 +60,12 @@ func TestDoDuplicate(t *testing.T) {
 		return
 	}
 
-	t.Run("hides the old one and adds a leg for it", func(t *testing.T) {
+	t.Run("hides the old one and keeps only its own leg", func(t *testing.T) {
 		a, _, chat, old, nw := setup(t)
 		if alive, shown := aliveShown(t, a, old); !alive || shown {
 			t.Fatalf("old: alive %v, shown %v, want alive and hidden", alive, shown)
 		}
-		want := []cheesedb.Leg{{chat}, {old}}
+		want := []cheesedb.Leg{{chat}}
 		if got := must(a.Get(nw)).Legs; !slices.EqualFunc(got, want, slices.Equal[cheesedb.Leg]) {
 			t.Fatalf("legs %v, want %v", got, want)
 		}
@@ -77,14 +77,14 @@ func TestDoDuplicate(t *testing.T) {
 			t.Fatalf("alive %v, shown %v", alive, shown)
 		}
 	})
-	t.Run("new source recalled: lives through the old memory", func(t *testing.T) {
+	t.Run("new source recalled: dies, and the old memory is shown again", func(t *testing.T) {
 		a, _, chat, old, nw := setup(t)
 		must(a.Recall(chat, cheesedb.Fair, cheesedb.Untrusted))
-		if alive, shown := aliveShown(t, a, nw); !alive || !shown {
-			t.Fatalf("alive %v, shown %v", alive, shown)
+		if alive, _ := aliveShown(t, a, nw); alive {
+			t.Fatal("alive without its source")
 		}
-		if alive, _ := aliveShown(t, a, old); !alive {
-			t.Fatal("old memory died with the new source")
+		if alive, shown := aliveShown(t, a, old); !alive || !shown {
+			t.Fatalf("old: alive %v, shown %v, want both", alive, shown)
 		}
 	})
 	t.Run("both sources recalled: dies", func(t *testing.T) {
@@ -93,26 +93,6 @@ func TestDoDuplicate(t *testing.T) {
 		must(a.Recall(chat, cheesedb.Fair, cheesedb.Untrusted))
 		if alive, _ := aliveShown(t, a, nw); alive {
 			t.Fatal("still alive with both sources recalled")
-		}
-	})
-	t.Run("strict recall of the old source removes it", func(t *testing.T) {
-		a, email, _, _, nw := setup(t)
-		must(a.Recall(email, cheesedb.Strict, cheesedb.Untrusted))
-		if alive, _ := aliveShown(t, a, nw); alive {
-			t.Fatal("strict recall left a memory that stands on the old one")
-		}
-	})
-	t.Run("a leg for the old memory given by the caller is not repeated", func(t *testing.T) {
-		a := openRoot(t)
-		email := must(a.AddLot("email", []byte("x")))
-		chat := must(a.AddLot("chat", []byte("x")))
-		old := must(a.Remember([]byte("x"), cheesedb.Leg{email}))
-		nw, err := Do(a, Duplicate, []byte("x"), []cheesedb.Leg{{chat}, {old}}, []cheesedb.ID{old})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got := must(a.Get(nw)).Legs; len(got) != 2 {
-			t.Fatalf("legs %v, want 2", got)
 		}
 	})
 }
@@ -163,6 +143,36 @@ func must[T any](v T, err error) T {
 		panic(err)
 	}
 	return v
+}
+
+func TestDoRefusesBeforeWriting(t *testing.T) {
+	a := openRoot(t)
+	if err := a.CreateScope("acme", cheesedb.ScopeTenant); err != nil {
+		t.Fatal(err)
+	}
+	acme := must(a.Scope("acme"))
+	old := must(acme.Remember([]byte("in the tenant"), cheesedb.Leg{must(acme.AddLot("note", []byte("n")))}))
+	lot := must(a.AddLot("note", []byte("root")))
+	before := len(must(a.Active()))
+	for _, k := range []Kind{Update, Duplicate} {
+		_, err := Do(a, k, []byte("x"), []cheesedb.Leg{{lot}}, []cheesedb.ID{old})
+		if !errors.Is(err, cheesedb.ErrScopeLink) {
+			t.Errorf("%s across a tenant: %v, want ErrScopeLink", k, err)
+		}
+	}
+	if after := len(must(a.Active())); after != before {
+		t.Errorf("a refused call wrote a memory: %d active, was %d", after, before)
+	}
+	many := make([]cheesedb.ID, MaxReplaces+1)
+	for i := range many {
+		many[i] = cheesedb.ID(i + 1)
+	}
+	if err := Check(Update, []cheesedb.Leg{{lot}}, many); !errors.Is(err, cheesedb.ErrBadArgument) {
+		t.Errorf("%d replaces: %v, want ErrBadArgument", len(many), err)
+	}
+	if err := Check(Update, []cheesedb.Leg{{lot}}, many[:MaxReplaces]); err != nil {
+		t.Errorf("%d replaces: %v", MaxReplaces, err)
+	}
 }
 
 func openRoot(t *testing.T) *cheesedb.Agent {

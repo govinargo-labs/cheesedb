@@ -39,9 +39,8 @@ func TestReplacesOverHTTP(t *testing.T) {
 	}
 }
 
-// Over HTTP: kind duplicate hides the old memory and adds a leg for it, so
-// the new memory has two legs; kind needs replaces, and replaces needs a
-// kind that takes it.
+// Over HTTP: kind duplicate hides the old memory and keeps only its own leg;
+// kind needs replaces, and replaces needs a kind that takes it.
 func TestDuplicateOverHTTP(t *testing.T) {
 	e := newEnv(t, Options{})
 	tok := e.agent("alice")
@@ -53,8 +52,8 @@ func TestDuplicateOverHTTP(t *testing.T) {
 	if r := e.ok(e.req("GET", fmt.Sprintf("/v1/items/%d", old), tok, "")); r.num("outdated_by") != nw {
 		t.Fatalf("old item: %v", r.body)
 	}
-	if r := e.ok(e.req("GET", fmt.Sprintf("/v1/items/%d", nw), tok, "")); len(r.body["legs"].([]any)) != 2 {
-		t.Fatalf("new item should have two legs: %v", r.body)
+	if r := e.ok(e.req("GET", fmt.Sprintf("/v1/items/%d", nw), tok, "")); len(r.body["legs"].([]any)) != 1 {
+		t.Fatalf("new item should have one leg: %v", r.body)
 	}
 	e.want(e.req("POST", "/v1/memories", tok, fmt.Sprintf(`{"text":"x","legs":[[%d]],"kind":"duplicate"}`, chat)), 400, "bad_request")
 	e.want(e.req("POST", "/v1/memories", tok, fmt.Sprintf(`{"text":"x","legs":[[%d]],"replaces":[%d]}`, chat, nw)), 400, "bad_request")

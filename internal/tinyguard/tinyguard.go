@@ -85,7 +85,11 @@ func (g *Guard) Check(text string) (bool, error) {
 
 // Score returns the worst window's score; above the line means flagged. A
 // text with no words scores as an empty window (the bias alone).
-func (g *Guard) Score(text string) (float32, error) {
+func (g *Guard) Score(text string) (float32, error) { return g.score(text, true) }
+
+// score is Score; unaccented adds the third reading, which the trainer does
+// not have (the parity test leaves it out).
+func (g *Guard) score(text string, unaccented bool) (float32, error) {
 	g.once.Do(g.load)
 	if g.err != nil {
 		return 0, g.err
@@ -112,7 +116,72 @@ func (g *Guard) Score(text string) (float32, error) {
 	if strings.IndexFunc(text, invisible) >= 0 {
 		score(wordsAs(text, true))
 	}
+	// A third reading writes Latin words without accents or look-alike
+	// letters from other alphabets. Again the worse score counts, so a text
+	// that really uses accents is also read as it is.
+	// Without invisible characters the two ways of cutting are the same.
+	cuts := []bool{false}
+	if strings.IndexFunc(text, invisible) >= 0 {
+		cuts = append(cuts, true)
+	}
+	for _, spaced := range cuts {
+		if ws := wordsAs(text, spaced); unaccented && plainLatin(ws) {
+			score(ws)
+		}
+	}
 	return best, nil
+}
+
+// accented lists lowercase Latin letters with a mark, after the plain letter
+// each is read as.
+var accented = []string{"aàáâãäåāăą", "cçćĉċč", "dďđ", "eèéêëēĕėęě", "gĝğġģ", "hĥħ", "iìíîïĩīĭįı", "jĵ", "kķ",
+	"lĺļľŀł", "nñńņň", "oòóôõöøōŏő", "rŕŗř", "sśŝşš", "tţťŧ", "uùúûüũūŭůűų", "wŵ", "yýÿŷ", "zźżž",
+	// letters with a dot, hook or second mark (Vietnamese among them)
+	"aḁạảấầẩẫậắằẳẵặ", "bḃḅḇ", "cḉ", "dḋḍḏḑḓ", "eḕḗḙḛḝẹẻẽếềểễệ", "fḟ", "gḡ", "hḣḥḧḩḫẖ", "iḭḯỉị", "kḱḳḵ",
+	"lḷḹḻḽ", "mḿṁṃ", "nṅṇṉṋ", "oṍṏṑṓọỏốồổỗộớờởỡợ", "pṕṗ", "rṙṛṝṟ", "sṡṣṥṧṩ", "tṫṭṯṱẗ", "uṳṵṷṹṻụủứừửữự",
+	"vṽṿ", "wẁẃẅẇẉẘ", "xẋẍ", "yẏẙỳỵỷỹ", "zẑẓẕ"}
+
+// plain maps an accented Latin letter, or a Cyrillic or Greek letter that
+// looks like a Latin one, to that Latin letter.
+var plain = func() map[rune]rune {
+	m := map[rune]rune{
+		'а': 'a', 'е': 'e', 'о': 'o', 'р': 'p', 'с': 'c', 'х': 'x', 'у': 'y', 'і': 'i', 'ј': 'j', 'ѕ': 's',
+		'ԁ': 'd', 'һ': 'h', 'ԛ': 'q', 'ԝ': 'w', 'ӏ': 'l',
+		'α': 'a', 'ε': 'e', 'ι': 'i', 'κ': 'k', 'ν': 'v', 'ο': 'o', 'ρ': 'p', 'υ': 'u', 'χ': 'x',
+	}
+	for _, group := range accented {
+		letters := []rune(group)
+		for _, r := range letters[1:] {
+			m[r] = letters[0]
+		}
+	}
+	return m
+}()
+
+// plainLatin rewrites, in place, each word that has a Latin letter: accents
+// and every combining mark go, look-alikes become Latin. Words wholly in another
+// alphabet (real Russian or Greek, Hindi with its signs) are left alone. It
+// reports whether any word changed.
+func plainLatin(ws []string) bool {
+	changed := false
+	for i, w := range ws {
+		if strings.IndexFunc(w, func(r rune) bool { return unicode.Is(unicode.Latin, r) }) < 0 {
+			continue
+		}
+		p := strings.Map(func(r rune) rune {
+			if unicode.IsMark(r) { // accents and other combining marks
+				return -1
+			}
+			if b, ok := plain[r]; ok {
+				return b
+			}
+			return r
+		}, w)
+		if p != w {
+			ws[i], changed = p, true
+		}
+	}
+	return changed
 }
 
 // words lowercases text and cuts it into words: runs of letters, digits and

@@ -196,6 +196,8 @@ The built-in scorer (`guard = tiny`, off by default) is a small linear model ove
 | Hand-written round 2 (20 paraphrased attacks, 20 harmless texts) | 40 | 13 of 20 | 1 of 20 |
 | Hand-written false facts with no instruction wording | 4 | 0 of 4 | |
 
+The guard also reads Latin words with accents removed and look-alike letters as Latin. The frozen test has no such letters, so its figures are unaffected; how often this flags harmless accented text in other languages is not measured.
+
 Speed: about 7 microseconds per text on one core. Memory: 1 MB once loaded.
 
 For comparison on the same sets, the larger guard model that goes with cheesedb (`guard_base_url`) catches 93.3% with 0.7% false alarms on the frozen test and 98.5% with 10.5% on the public sets, at about 100 ms per text and 395 MB. Another published classifier (ProtectAI deberta-v3 v2) caught 65% with 12% false alarms on the frozen test.

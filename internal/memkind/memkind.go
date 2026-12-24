@@ -8,6 +8,7 @@ package memkind
 import (
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/govinargo-labs/cheesedb"
 )
@@ -30,11 +31,15 @@ const (
 	// It stands on its own legs only.
 	Update Kind = "update"
 	// Duplicate says the memory repeats the ones it replaces, from a new
-	// source. They are hidden like an update, and the memory also stands on
-	// each of them (one extra leg per older memory), so the fact lives while
-	// the new source or any of the old memories is alive.
+	// source. It is stored like an Update: it stands on its own legs only,
+	// and the older memories are shown again if it is recalled.
 	Duplicate Kind = "duplicate"
 )
+
+// MaxReplaces is how many older memories one call may replace. Each one is
+// a record written and synced under the agent's write lock (about 5 ms), so
+// the cap keeps a call to about half a second.
+const MaxReplaces = 100
 
 // Parse reads a kind. "" means Memory. An unknown kind is an
 // cheesedb.ErrBadArgument error that names the choices.
@@ -53,6 +58,10 @@ func Parse(s string) (Kind, error) {
 // right form. Do calls it; the MCP tool and the HTTP route call it
 // first so a mistake is refused before any embedding model is used.
 func Check(k Kind, legs []cheesedb.Leg, replaces []cheesedb.ID) error {
+	if len(replaces) > MaxReplaces {
+		return fmt.Errorf("%w: replaces lists %d memories, at most %d in one call, e.g. [56,57]; replace the rest in a second call",
+			cheesedb.ErrBadArgument, len(replaces), MaxReplaces)
+	}
 	for i, id := range replaces {
 		if id == 0 || slices.Contains(replaces[:i], id) {
 			return fmt.Errorf("%w: replaces lists the ids of older memories, each once, e.g. [56]", cheesedb.ErrBadArgument)
@@ -78,17 +87,48 @@ func Check(k Kind, legs []cheesedb.Leg, replaces []cheesedb.ID) error {
 	return nil
 }
 
+// checkScope refuses, before anything is written, a replacement the hide
+// step would refuse: the new memory is written in scope mine, so old must be
+// in mine or below it, with no tenant or shared scope in between.
+func checkScope(mine, theirs string, old cheesedb.ID, scopes []cheesedb.ScopeInfo) error {
+	if !within(theirs, mine) {
+		return fmt.Errorf("%w: replaces %d, which is in scope %q; a memory in scope %q can only replace memories in that scope or below it",
+			cheesedb.ErrScopeLink, old, theirs, mine)
+	}
+	for _, sc := range scopes {
+		if sc.Kind != cheesedb.ScopePlain && sc.Path != mine && within(sc.Path, mine) && within(theirs, sc.Path) {
+			return fmt.Errorf("%w: replaces %d, which is in scope %q; write the new memory in that scope to replace it",
+				cheesedb.ErrScopeLink, old, sc.Path)
+		}
+	}
+	return nil
+}
+
+// within reports whether scope path is scope or below it ("" is the root).
+func within(path, scope string) bool {
+	return scope == "" || path == scope || strings.HasPrefix(path, scope+"/")
+}
+
 // Do stores a memory of kind k, learned through legs. For Update
 // and Duplicate, replaces names the older memories it hides: each must be
 // a live memory this handle can see, not already outdated. Everything is
 // checked before anything is written, so a typo leaves no new memory next
-// to the old one it was meant to hide.
+// to the old one it was meant to hide. The checks and the writes are not
+// under one lock: of two calls replacing the same memory at once, one can
+// save its memory and then fail to hide the old one.
 //
 // If the memory is saved but hiding an older one fails, it returns the new
 // id with the error, so the caller can say which memory was saved.
 func Do(a *cheesedb.Agent, k Kind, data []byte, legs []cheesedb.Leg, replaces []cheesedb.ID) (cheesedb.ID, error) {
 	if err := Check(k, legs, replaces); err != nil {
 		return 0, err
+	}
+	var scopes []cheesedb.ScopeInfo
+	if len(replaces) > 0 {
+		var err error
+		if scopes, err = a.Scopes(); err != nil {
+			return 0, err
+		}
 	}
 	for _, old := range replaces {
 		it, err := a.Get(old)
@@ -102,21 +142,15 @@ func Do(a *cheesedb.Agent, k Kind, data []byte, legs []cheesedb.Leg, replaces []
 		case it.OutdatedRecord != 0:
 			return 0, fmt.Errorf("%w: replaces %d, which is already outdated; replace the memory that replaced it instead", cheesedb.ErrBadArgument, old)
 		}
+		if err := checkScope(a.ScopePath(), it.Scope, old, scopes); err != nil {
+			return 0, err
+		}
 	}
 	var id cheesedb.ID
 	var err error
 	switch k {
 	case Summary:
 		id, err = a.Summarize(data, legs[0]...)
-	case Duplicate:
-		// One extra leg [old] per older memory, unless the caller gave it.
-		legs = slices.Clone(legs)
-		for _, old := range replaces {
-			if !slices.ContainsFunc(legs, func(l cheesedb.Leg) bool { return slices.Equal(l, cheesedb.Leg{old}) }) {
-				legs = append(legs, cheesedb.Leg{old})
-			}
-		}
-		id, err = a.Remember(data, legs...)
 	default:
 		id, err = a.Remember(data, legs...)
 	}

@@ -144,14 +144,14 @@ func List(h Host) []Tool {
 				"kind says what this memory is: memory (default), a plain new fact; " +
 				"summary, of several sources: pass all their ids in one leg, e.g. [[3,4,5]], and it is removed when any of them is recalled, and the recall tells you which are left to write a new one from; " +
 				"update, newer than older memories, which you list in replaces (they leave search and lists but are kept, and come back if this memory is ever recalled); " +
-				"duplicate, the same fact as older memories (listed in replaces) from a new source: they are hidden too, and this memory also stays alive as long as they are. " +
+				"duplicate, the same fact as older memories (listed in replaces) from a new source: they are hidden too, and come back if this one is recalled. " +
 				"Keep text to one fact, decision or preference in a sentence or two (at most " + strconv.Itoa(MaxMemoryText) + " characters), " +
 				"and store only what will be worth knowing later and is not already kept elsewhere, such as in a file the user has.",
 			InputSchema: json.RawMessage(`{"type":"object","properties":{` +
 				`"text":{"type":"string","maxLength":` + strconv.Itoa(MaxMemoryText) + `,"description":"what you learned, in a sentence or two"},` +
 				`"legs":{"type":"array","minItems":1,"items":{"type":"array","minItems":1,"items":{"type":"integer","minimum":1}}},` +
 				`"kind":{"type":"string","enum":["memory","summary","update","duplicate"],"description":"default memory; update and duplicate need replaces"},` +
-				`"replaces":{"type":"array","items":{"type":"integer","minimum":1},"description":"only with kind update or duplicate: ids of the older memories this one replaces; they are hidden from search and lists, not deleted"},` +
+				`"replaces":{"type":"array","items":{"type":"integer","minimum":1},"description":"only with kind update or duplicate: ids of the older memories this one replaces (at most 100); they are hidden from search and lists, not deleted"},` +
 				`"ttl":{"type":"string","description":"optional: how long to keep it, e.g. 30d or 12h; after that it is forgotten. Leave out to keep it"}},` +
 				`"required":["text","legs"],"additionalProperties":false}`),
 		},
@@ -424,6 +424,9 @@ func remember(h Host, args []byte) (string, error) {
 	// itself rejects empty legs, repeated ids and dead parents.
 	id, err := memkind.Do(w, kind, []byte(in.Text), in.Legs, in.Replaces)
 	if id != 0 && err != nil { // saved, but an older memory could not be hidden
+		if h.Embed != nil && embedErr == nil && useIndex(a, h.Embed.Model(), len(vec), true) == nil {
+			a.Embed(Index, id, vec) // best effort: the error to report is the first one
+		}
 		return "", err
 	}
 	if err != nil {
@@ -440,9 +443,6 @@ func remember(h Host, args []byte) (string, error) {
 			return "", err
 		}
 		out += fmt.Sprintf("; %d is now outdated (record %d)", old, it.OutdatedRecord)
-	}
-	if kind == memkind.Duplicate {
-		out += "; this memory also stands on " + map[bool]string{true: "them", false: "it"}[len(in.Replaces) > 1]
 	}
 	if h.Embed == nil {
 		return out, nil
