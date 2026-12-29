@@ -204,6 +204,74 @@ func TestTrickyNames(t *testing.T) {
 	}
 }
 
+// TestAgentNameEdgeCases: the table form of the name rules. Every
+// accepted name, however odd, becomes exactly one hex-named folder
+// inside the store and nothing outside it; rejected names create
+// nothing at all.
+func TestAgentNameEdgeCases(t *testing.T) {
+	cases := []struct {
+		label   string
+		name    string
+		wantErr bool
+	}{
+		{"one byte", "x", false},
+		{"max bytes", strings.Repeat("z", MaxNameBytes), false},
+		{"empty", "", true},
+		{"over max bytes", strings.Repeat("z", MaxNameBytes+1), true},
+		{"slash", "a/b", false},
+		{"backslash", `a\b`, false},
+		{"dot dot", "..", false},
+		{"dot", ".", false},
+		{"nul byte", "a\x00b", false},
+		{"newline", "a\nb", false},
+		{"parent escape", "../outside", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.label, func(t *testing.T) {
+			parent := t.TempDir()
+			dir := filepath.Join(parent, "store")
+			s := mustStore(t, dir)
+
+			_, err := s.CreateAgent(tc.name)
+			if tc.wantErr {
+				if !errors.Is(err, ErrBadName) {
+					t.Fatalf("CreateAgent(%q) = %v, want ErrBadName", tc.name, err)
+				}
+				if entries := folderEntries(t, dir); len(entries) != 0 {
+					t.Fatalf("rejected name left %d entries in the store", len(entries))
+				}
+			} else {
+				if err != nil {
+					t.Fatalf("CreateAgent(%q): %v", tc.name, err)
+				}
+				entries := folderEntries(t, dir)
+				if len(entries) != 1 || entries[0].Name() != hex.EncodeToString([]byte(tc.name)) {
+					t.Fatalf("store holds %v, want only the hex folder for %q", entries, tc.name)
+				}
+			}
+			outside, err := os.ReadDir(parent)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(outside) != 1 || outside[0].Name() != "store" {
+				t.Fatalf("something was created outside the store: %v", outside)
+			}
+		})
+	}
+
+	// Two Unicode spellings of the same-looking name are different
+	// agents: names are compared byte by byte.
+	s := mustStore(t, t.TempDir())
+	precomposed := "\u00e9"  // e-acute as one rune
+	decomposed := "e\u0301" // e + combining acute accent
+	if _, err := s.CreateAgent(precomposed); err != nil {
+		t.Fatalf("CreateAgent(precomposed): %v", err)
+	}
+	if _, err := s.CreateAgent(decomposed); err != nil {
+		t.Fatalf("CreateAgent(decomposed) = %v, want a distinct agent", err)
+	}
+}
+
 // TestSameNameTwice: creating an existing agent is refused, and the
 // existing agent keeps its token and data.
 func TestSameNameTwice(t *testing.T) {
